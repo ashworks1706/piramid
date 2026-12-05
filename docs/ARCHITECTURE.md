@@ -44,7 +44,7 @@ apps/                     everything we author
   website/                piramiddb.com and its docs, built from content/ alone
   sdk/                    npm and python clients
 
-docs/  scripts/  .claude/  .github/     how it is built, shipped and explained
+docs/  scripts/  .github/              how it is built, shipped and explained
 ```
 
 There is one binary, but the engine is five crates and `apps/cli` links them into one executable.
