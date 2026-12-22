@@ -1,4 +1,4 @@
-//! Collection and compaction endpoints.
+//! Collection, compaction and index endpoints.
 
 use axum::{
     extract::{Path, State},
@@ -47,6 +47,22 @@ pub async fn collection_count(
     Path(collection): Path<String>,
 ) -> Result<Json<CountResponse>> {
     Ok(Json(collection::collection_count(&state, collection)?))
+}
+
+/// GET /api/collections/{collection}/index: how the collection finds the candidates a query scores.
+pub async fn index_info(
+    State(state): State<SharedState>,
+    Path(collection): Path<String>,
+) -> Result<Json<IndexResponse>> {
+    Ok(Json(collection::index_info(&state, collection)?))
+}
+
+/// POST /api/collections/{collection}/index/train: trains the ivf index over every live document.
+pub async fn train_index(
+    State(state): State<SharedState>,
+    Path(collection): Path<String>,
+) -> Result<Json<TrainIndexResponse>> {
+    Ok(Json(collection::train_index(&state, collection)?))
 }
 
 /// POST /api/collections/{collection}/compact: rewrites the record store without dead entries.

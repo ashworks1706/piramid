@@ -64,6 +64,7 @@ fn search_respects_filter() {
         let params = SearchParams {
             mode: storage.config().execution,
             filter: Some(&filter),
+            ..SearchParams::default()
         };
 
         let results = storage
@@ -358,13 +359,14 @@ fn every_scoring_path_ranks_a_collection_the_same_way() {
     let k = 10;
     let params = SearchParams {
         mode: ExecutionMode::Scalar,
-        filter: None,
+        ..SearchParams::default()
     };
     for metric in [Metric::Cosine, Metric::Euclidean, Metric::DotProduct] {
         let ranked = |vectors: &dyn VectorReader| -> Vec<Uuid> {
             let target = SearchTarget {
                 vectors,
                 metadata: &metadata,
+                partitions: None,
             };
             piramid_database::search::search(&target, &query, k, metric, params, &resolve)
                 .unwrap()
@@ -420,6 +422,7 @@ fn a_nan_score_is_not_ranked() {
         let target = SearchTarget {
             vectors: reader,
             metadata: &metadata,
+            partitions: None,
         };
         let hits = piramid_database::search::search(
             &target,

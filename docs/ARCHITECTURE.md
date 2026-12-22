@@ -6,7 +6,7 @@ and what has to stay true.
 ## What the shape is for
 
 Piramid combines an inference runtime and a vector database in one process. The database owns
-durable document collections, exact vector search, and metadata filters. The runtime owns model
+durable document collections, exact or inverted-file (IVF) vector search, and metadata filters. The runtime owns model
 execution, KV-cache state, scheduling, and generation. The database works without a generation
 model loaded, and the model crate does not depend on the database crate.
 
@@ -75,23 +75,37 @@ where those numbers go: the tracing subscriber, OTLP export and the Prometheus t
 text and metadata. `storage` holds the record file, the write-ahead log (WAL), mmap, the manifest
 and the other sidecars, which are the small files kept beside the record file. `resident` holds what
 a collection keeps in memory for as long as it is open: every live vector in one contiguous buffer,
-and the metadata of every live document. Both are filled at open from the record store and updated
-on every insert, upsert, metadata update and delete. Nothing in them is evicted and there is no
-memory budget for them, so a metadata filter never has to read a document from disk.
+the metadata of every live document, and, for a collection with an IVF index, its partitions. All
+are filled at open from the record store and updated on every insert, upsert, metadata update and
+delete. Nothing in them is evicted and there is no memory budget for them, so a metadata filter
+never has to read a document from disk.
 
-`search` is one exact scan. It scores the query against every stored vector with the collection's
-metric, then keeps the best `k` in a single pass that also applies the metadata filter, so a
-filtered query returns `k` hits whenever at least `k` documents match. A score that is NaN never
-ranks. There is no approximate index. `search` takes a `SearchTarget` of borrowed views, the vectors
-and the metadata, rather than a `Collection`, which keeps scoring below collection lifecycle instead
-of circular with it.
+The partitions group the rows of the vector buffer under their most similar centroid. They hold row
+numbers, not copies of vectors. Before training there is one list holding every row. Once the live
+count reaches `train_after`, k-means trains `nlist` centroids over a sample of the rows and every
+row is regrouped; from then on each written row joins the list of its nearest centroid and a
+deleted one leaves it. Training scores whole buffers through the batch kernels: each centroid
+against every row, never one row against one centroid.
+
+`search` scores the query with the collection's metric and keeps the best `k` in a single pass
+that also applies the metadata filter and an optional `min_score`. With an exact index, or IVF
+partitions not trained yet, it scores every stored vector, so a filtered query returns `k` hits
+whenever at least `k` documents match. With trained partitions it scores the query against the
+centroids, takes the `nprobe` nearest partitions, gathers their rows into one block at a time and
+scores those; a filtered query then returns at most the matches inside those partitions. A score that
+is NaN never ranks. `search` takes a `SearchTarget` of borrowed views, the vectors, the metadata and
+the partitions, rather than a `Collection`, which keeps scoring below collection lifecycle instead of
+circular with it.
 
 `collection` composes a record store, its resident state and a checkpoint policy into one queryable
 object. Its `state.rs` holds what a collection owns, the files beside it are operations on that
 state such as open, checkpoint and compact, and `manager.rs` holds the `CollectionManager` that opens
 and caches collections by name. The metric belongs to the collection: a new collection takes
 `runtime.search.metric`, the manifest stores it, and a search that names a different metric is
-refused.
+refused. The index comes from `runtime.search.index` each time a collection opens, since partitions
+can always be rebuilt from the vectors; changing it is refused live and applies at the next open. A
+request that names `nprobe` for an exact collection, or an `nprobe` outside 1 to the trained
+`nlist`, is refused.
 
 `model` runs the model and turns text into vectors. It does not depend on `database`, so a
 collection stays queryable with no model loaded. Inside `inference`:
@@ -149,7 +163,7 @@ the same change.
 |---|---|---|
 | `hardware` | Distance math and strategy dispatch, quantization encodings, the device runtime and memory budget, device kernels, host readings | Depend on anything in the workspace, or let vendor types leave `gpu/backends` or `host/nvml.rs` |
 | `core` | Every error the app wraps, all configuration, document and hit shapes, metadata and filters, validation, stats, telemetry export | Name an HTTP type or end the process |
-| `database` | Records, WAL, sidecars, mmap; resident vectors and metadata; exact scoring, filtering and ranking; the `Collection`, its checkpoint and compaction | Serve HTTP |
+| `database` | Records, WAL, sidecars, mmap; resident vectors, metadata and IVF partitions; scoring, filtering and ranking; the `Collection`, its checkpoint and compaction | Serve HTTP |
 | `model` | Model execution, KV cache bookkeeping, scheduling, sampling, tokenization; the `RetrievalHook` seam; embedding providers | Depend on `database`, or be required for retrieval to work |
 | `serving` | Routes, handlers, services, wire shapes, `AppState` | Touch file formats, search internals or model internals |
 | `apps/cli` | Argument parsing, boot order, process lifecycle, terminal output | Contain domain logic |
@@ -303,7 +317,7 @@ sequenceDiagram
     S->>Col: search under the collection read lock
     Col->>Col: refuse a metric other than the collection's
     Col->>Se: SearchTarget, SearchParams and a document resolver
-    Se->>R: read every vector through VectorReader
+    Se->>R: read every vector through VectorReader, or the rows of the nprobe nearest partitions
     Se->>Se: score in a batch kernel call
     Se->>R: check each candidate against resident metadata
     Se->>Se: keep the best k that match
@@ -577,9 +591,14 @@ the text search routes both use this provider.
 ## Durability
 
 The record file and its sidecars are the source of truth. The resident vectors and metadata are
-copies kept in memory and must stay rebuildable from stored records. There is no index file; a
-collection holds its record file, the offsets sidecar mapping each id to its bytes in the record
-file, the manifest, the WAL and its checkpoint bookkeeping.
+copies kept in memory and must stay rebuildable from stored records. A collection holds its record
+file, the offsets sidecar mapping each id to its bytes in the record file, the manifest, the WAL and
+its checkpoint bookkeeping, and, once an IVF index has trained, the `.ivf.db` sidecar holding the
+centroids. The centroids are written when training finishes, not at checkpoint. At open they are
+used when they were trained under the collection's metric and width, the configured `nlist` if one
+is set, and at least `nprobe` partitions; otherwise the partitions start untrained and train again
+once `train_after` is reached. Row assignments are never stored: open regroups every row under the
+stored centroids.
 
 A write checks the vector against the collection's width and metric, encodes the document and
 checks collection limits, logs a WAL entry, appends the record, updates the offsets, then the

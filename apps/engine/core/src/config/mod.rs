@@ -38,7 +38,7 @@ pub use logging::{LogLevel, LoggingConfig};
 pub use memory::MemoryConfig;
 pub use quantization::{QuantizationConfig, QuantizationLevel, QuantizationStage};
 pub use runtime::RuntimeConfig;
-pub use search::SearchConfig;
+pub use search::{IndexConfig, IvfConfig, SearchConfig};
 pub use startup::StartupConfig;
 pub use telemetry::{OtlpConfig, TelemetryConfig};
 pub use wal::WalConfig;

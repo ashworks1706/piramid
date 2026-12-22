@@ -23,6 +23,33 @@ pub struct SearchRequest {
     /// Metadata predicate, mapping a field name to an operator and value.
     #[serde(default)]
     pub filter: Option<HashMap<String, HashMap<String, serde_json::Value>>>,
+    /// Partitions of an ivf index to score. The configured nprobe when omitted; refused on a
+    /// collection with an exact index.
+    #[serde(default)]
+    pub nprobe: Option<usize>,
+}
+
+/// Search a collection for every document scoring at least min_score, up to k per query.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RangeSearchRequest {
+    /// Query vectors, searched as one batch. Must not be empty.
+    pub vectors: Vec<Vec<f32>>,
+    /// Lowest score a hit may have.
+    pub min_score: f32,
+    /// Maximum number of hits per query. 10 when omitted.
+    #[serde(default = "default_k")]
+    pub k: usize,
+    /// Similarity metric: cosine, euclidean or dot. The metric of the collection when omitted.
+    #[serde(default)]
+    pub metric: Option<String>,
+    /// Metadata predicate, mapping a field name to an operator and value.
+    #[serde(default)]
+    pub filter: Option<HashMap<String, HashMap<String, serde_json::Value>>>,
+    /// Partitions of an ivf index to score. The configured nprobe when omitted; refused on a
+    /// collection with an exact index.
+    #[serde(default)]
+    pub nprobe: Option<usize>,
 }
 
 /// One search hit.

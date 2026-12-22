@@ -54,6 +54,34 @@ pub struct DeleteCollectionResponse {
     pub deleted: bool,
 }
 
+/// How a collection finds the candidates a query scores.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum IndexResponse {
+    /// Every stored vector is scored.
+    Exact,
+    /// The nearest partitions of an inverted-file index are scored.
+    Ivf {
+        /// Trained partitions. Null before training, when a query scores every vector.
+        nlist: Option<usize>,
+        /// Partitions a query scores unless the request names its own.
+        nprobe: usize,
+        /// Live documents at which the partitions are trained.
+        train_after: usize,
+        /// Rows in each partition, in partition order.
+        list_sizes: Vec<usize>,
+    },
+}
+
+/// Result of training an ivf index.
+#[derive(Serialize)]
+pub struct TrainIndexResponse {
+    /// The index after training.
+    pub index: IndexResponse,
+    /// Duration of the training, in milliseconds.
+    pub latency_ms: f32,
+}
+
 /// A bare count, for endpoints whose whole answer is a number.
 #[derive(Serialize)]
 pub struct CountResponse {

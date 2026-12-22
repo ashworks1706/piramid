@@ -40,6 +40,11 @@ fn api_router(state: SharedState) -> Router<SharedState> {
             "/collections/{collection}/compact",
             post(handlers::compact_collection),
         )
+        .route("/collections/{collection}/index", get(handlers::index_info))
+        .route(
+            "/collections/{collection}/index/train",
+            post(handlers::train_index),
+        )
         .route("/config", get(handlers::config_status))
         .route("/config/reload", post(handlers::reload_config))
         .route(
@@ -73,6 +78,10 @@ fn api_router(state: SharedState) -> Router<SharedState> {
         .route(
             "/collections/{collection}/embed",
             post(handlers::embed_text),
+        )
+        .route(
+            "/collections/{collection}/search/range",
+            post(handlers::range_search_vectors),
         )
         .route(
             "/collections/{collection}/search/text",

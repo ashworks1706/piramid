@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use piramid_core::config::{ApiKey, AuthConfig, Config, RateLimitConfig};
+use piramid_core::config::{ApiKey, AuthConfig, Config, IndexConfig, IvfConfig, RateLimitConfig};
 use piramid_hardware::compute::Metric;
 use piramid_model::embeddings::EmbeddingsManager;
 use piramid_serving::http::auth::{bearer_token, key_matches};
@@ -401,7 +401,7 @@ async fn a_reload_reaches_open_collections_and_refuses_what_needs_a_reopen() {
 }
 
 #[tokio::test]
-async fn removed_index_duplicate_and_range_routes_answer_not_found() {
+async fn removed_duplicate_and_rebuild_routes_answer_not_found() {
     let dir = data_dir("removed_routes");
     let server = start(config(&dir)).await;
     let http = reqwest::Client::new();
@@ -417,7 +417,6 @@ async fn removed_index_duplicate_and_range_routes_answer_not_found() {
     let body = serde_json::json!({"vectors": [[1.0, 0.0]], "min_score": 0.5});
     for (method, path) in [
         (reqwest::Method::POST, "/api/collections/docs/duplicates"),
-        (reqwest::Method::POST, "/api/collections/docs/search/range"),
         (reqwest::Method::GET, "/api/collections/docs/index/stats"),
         (reqwest::Method::POST, "/api/collections/docs/index/rebuild"),
         (
@@ -520,4 +519,150 @@ async fn a_panicked_inference_shutdown_fails_serve_after_the_checkpoint() {
         ),
         Err(ServeError::Checkpoint(_))
     ));
+}
+
+/// POST json to path on server and return the status and the parsed body.
+async fn post_json(
+    http: &reqwest::Client,
+    server: &Running,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let response = http
+        .post(server.url(path))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn an_ivf_collection_serves_its_index_nprobe_and_range_search() {
+    let dir = data_dir("ivf_routes");
+    let mut config = config(&dir);
+    config.runtime.search.index = IndexConfig::Ivf(IvfConfig {
+        nlist: Some(2),
+        nprobe: 1,
+        train_after: 4,
+        ..IvfConfig::default()
+    });
+    let server = start(config).await;
+    let http = reqwest::Client::new();
+
+    let (status, _) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/vectors",
+        serde_json::json!({
+            "vectors": [[1.0, 0.0], [0.9, 0.1], [0.0, 1.0], [0.1, 0.9]],
+            "texts": ["a", "b", "c", "d"]
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let index: serde_json::Value = http
+        .get(server.url("/api/collections/docs/index"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(index["kind"], "ivf");
+    assert_eq!(index["nlist"], 2);
+    assert_eq!(index["nprobe"], 1);
+    let sizes: Vec<u64> = serde_json::from_value(index["list_sizes"].clone()).unwrap();
+    assert_eq!(sizes.iter().sum::<u64>(), 4);
+
+    let search =
+        |nprobe: u64| serde_json::json!({"vectors": [[1.0, 0.0]], "k": 4, "nprobe": nprobe});
+    let (status, body) = post_json(&http, &server, "/api/collections/docs/search", search(1)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0].as_array().unwrap().len(), 2);
+    let (status, body) = post_json(&http, &server, "/api/collections/docs/search", search(2)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0].as_array().unwrap().len(), 4);
+    let (status, body) = post_json(&http, &server, "/api/collections/docs/search", search(3)).await;
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/search/range",
+        serde_json::json!({"vectors": [[1.0, 0.0]], "min_score": 0.999, "nprobe": 2}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let hits = body["results"][0].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{body}");
+    assert_eq!(hits[0]["text"], "a");
+
+    let (status, body) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/index/train",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["index"]["nlist"], 2);
+
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_exact_collection_refuses_nprobe_and_training_and_serves_range_search() {
+    let dir = data_dir("exact_routes");
+    let server = start(config(&dir)).await;
+    let http = reqwest::Client::new();
+    let (status, _) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/vectors",
+        serde_json::json!({"vectors": [[1.0, 0.0], [0.0, 1.0]], "texts": ["a", "b"]}),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let index: serde_json::Value = http
+        .get(server.url("/api/collections/docs/index"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(index, serde_json::json!({"kind": "exact"}));
+
+    let (status, body) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/search",
+        serde_json::json!({"vectors": [[1.0, 0.0]], "nprobe": 1}),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/index/train",
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+
+    let (status, body) = post_json(
+        &http,
+        &server,
+        "/api/collections/docs/search/range",
+        serde_json::json!({"vectors": [[1.0, 0.0]], "min_score": 0.5}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["results"][0].as_array().unwrap().len(), 1);
+
+    server.stop().await.unwrap();
 }

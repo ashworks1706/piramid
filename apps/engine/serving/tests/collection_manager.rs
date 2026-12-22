@@ -202,6 +202,7 @@ async fn search_applies_a_metadata_filter_from_the_request() {
             k: 10,
             metric: None,
             filter: Some(filter),
+            nprobe: None,
         }),
     )
     .await
@@ -430,6 +431,7 @@ async fn a_filtered_search_returns_k_matches_when_the_best_documents_do_not_matc
             k: 5,
             metric: None,
             filter: Some(lang_filter("rust")),
+            nprobe: None,
         }),
     )
     .await

@@ -12,7 +12,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct CollectionConfig {
-    /// Metric for a new collection, and batch search parallelism.
+    /// Metric and index for a new collection, and batch search parallelism.
     pub search: SearchConfig,
     /// How stored vectors are compressed.
     pub quantization: QuantizationConfig,

@@ -33,7 +33,8 @@ fn prepare(collection: &Collection, entry: &Document, replacing: bool) -> Result
     Ok(bytes)
 }
 
-/// Store an encoded document that has passed [prepare], and make it resident.
+/// Store an encoded document that has passed [prepare], make it resident, and train the ivf
+/// partitions when they are due.
 fn apply_insert(collection: &mut Collection, entry: Document, bytes: &[u8]) -> Result<Uuid> {
     let id = entry.id;
     let pointer = collection.record_store.append(bytes)?;
@@ -44,6 +45,7 @@ fn apply_insert(collection: &mut Collection, entry: Document, bytes: &[u8]) -> R
     collection
         .manifest
         .update_vector_count(collection.offsets.len())?;
+    collection.train_ivf_if_due()?;
     Ok(id)
 }
 
@@ -142,6 +144,7 @@ pub fn insert_batch(collection: &mut Collection, entries: Vec<Document>) -> Resu
     collection
         .manifest
         .update_vector_count(collection.offsets.len())?;
+    collection.train_ivf_if_due()?;
     collection.track_operation()?;
 
     Ok(ids)

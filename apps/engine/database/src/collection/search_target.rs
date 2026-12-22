@@ -1,4 +1,4 @@
-//! Collection-level search: checks a query against the collection, then runs it.
+//! Collection-level search: checks a query and its settings against the collection, then runs it.
 
 use crate::search::{SearchParams, SearchTarget};
 use piramid_core::error::SearchError;
@@ -12,6 +12,7 @@ pub(crate) fn target(collection: &Collection) -> SearchTarget<'_> {
     SearchTarget {
         vectors: collection.vector_reader(),
         metadata: collection.metadata_view(),
+        partitions: collection.resident.partitions(),
     }
 }
 
@@ -37,6 +38,29 @@ fn ensure_scorable(query: &[f32], metric: Metric) -> Result<()> {
     }
 }
 
+/// Refuse an nprobe on a collection with an exact index, and one outside 1 to the trained nlist.
+fn ensure_nprobe(collection: &Collection, params: &SearchParams) -> Result<()> {
+    let Some(nprobe) = params.nprobe else {
+        return Ok(());
+    };
+    let Some(partitions) = collection.resident.partitions() else {
+        return Err(SearchError::NotIvf {
+            collection: collection.manifest.name.clone(),
+            setting: "nprobe",
+        }
+        .into());
+    };
+    let nlist = partitions.nlist();
+    if nprobe == 0 || nlist.is_some_and(|nlist| nprobe > nlist) {
+        return Err(SearchError::InvalidNprobe {
+            nprobe,
+            nlist: nlist.unwrap_or(1),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// The params with an Auto mode replaced by the configured execution mode of the collection.
 fn resolve_mode<'a>(collection: &Collection, mut params: SearchParams<'a>) -> SearchParams<'a> {
     if matches!(params.mode, ExecutionMode::Auto) {
@@ -54,6 +78,7 @@ pub fn search(
     params: SearchParams,
 ) -> Result<Vec<Hit>> {
     ensure_collection_metric(collection, metric)?;
+    ensure_nprobe(collection, &params)?;
     ensure_scorable(query, metric)?;
     crate::search::search(
         &target(collection),
@@ -74,6 +99,7 @@ pub fn search_batch(
     params: SearchParams,
 ) -> Result<Vec<Vec<Hit>>> {
     ensure_collection_metric(collection, metric)?;
+    ensure_nprobe(collection, &params)?;
     for query in queries {
         ensure_scorable(query, metric)?;
     }

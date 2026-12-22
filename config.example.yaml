@@ -133,6 +133,19 @@ runtime:
     # and keeps it. Changing this affects only collections created afterwards, and a search that
     # names a different metric than its collection's is refused.
     metric: cosine
+    # How a collection finds the candidates a query scores. Changing it needs a reopen.
+    #   kind: exact   scores every stored vector against the query.
+    #   kind: ivf     groups vectors under their nearest centroid and scores the nearest groups.
+    #                 Recall is below exact; nprobe trades it against latency. Its keys:
+    #     nlist: null          partitions; null trains the square root of the live document count,
+    #                          and never fewer than nprobe
+    #     nprobe: 8            partitions a query scores unless the request names its own
+    #     train_after: 10000   live documents at which the partitions are trained; until then a
+    #                          query scores every vector
+    #     max_iterations: 20   upper bound on k-means iterations when training
+    #   The trained centroids are kept in <collection>.ivf.db beside the collection.
+    index:
+      kind: exact
     # fan a batch of queries across the worker threads
     parallel: true
 

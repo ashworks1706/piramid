@@ -12,7 +12,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 pub struct RuntimeConfig {
-    /// Metric for a new collection, and batch search parallelism.
+    /// Metric and index for a new collection, and batch search parallelism.
     pub search: SearchConfig,
     /// How stored vectors are compressed.
     pub quantization: QuantizationConfig,
@@ -42,6 +42,7 @@ impl RuntimeConfig {
                     .into(),
             );
         }
+        self.search.validate()?;
         if self.memory.max_memory_per_collection.is_some() {
             return Err("runtime.memory.max_memory_per_collection: not enforced yet".into());
         }

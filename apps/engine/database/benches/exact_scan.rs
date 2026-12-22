@@ -61,6 +61,7 @@ fn exact_scan(c: &mut Criterion) {
             let target = SearchTarget {
                 vectors,
                 metadata: &empty_meta,
+                partitions: None,
             };
             group.bench_with_input(BenchmarkId::new(name, &label), &(), |b, ()| {
                 b.iter(|| {

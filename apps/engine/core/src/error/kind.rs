@@ -108,7 +108,7 @@ impl PiramidError {
                 | InferenceError::Stopped(_) => ErrorKind::Unavailable,
                 InferenceError::Load(_) | InferenceError::Runtime(_) => ErrorKind::Internal,
             },
-            Self::Search(super::search::SearchError::MetricMismatch { .. })
+            Self::Search(_)
             | Self::Config(_)
             | Self::Storage(
                 super::storage::StorageError::InvalidDimension { .. }

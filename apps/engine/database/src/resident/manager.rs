@@ -2,22 +2,33 @@
 
 use std::collections::HashMap;
 
-use super::{MetadataStore, VectorStore};
+use super::{MetadataStore, Partitions, VectorStore};
 use crate::storage::vectors::VectorReader;
+use piramid_core::error::Result;
 use piramid_core::metadata::Metadata;
 use uuid::Uuid;
 
-/// The resident state of one collection: a [VectorStore] and [MetadataStore] with matching entries.
+/// The resident state of one collection: a [VectorStore] and [MetadataStore] with matching entries,
+/// and the [Partitions] of its rows when the collection has an ivf index.
 #[derive(Default)]
 pub struct ResidentManager {
     store: VectorStore,
     metadata: MetadataStore,
+    partitions: Option<Partitions>,
 }
 
 impl ResidentManager {
-    /// Empty vector and metadata stores.
+    /// Empty vector and metadata stores, with no partitions.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Empty vector and metadata stores whose rows are kept grouped in partitions.
+    pub fn with_partitions(partitions: Partitions) -> Self {
+        Self {
+            partitions: Some(partitions),
+            ..Self::default()
+        }
     }
 
     /// The resident vector store, as a [VectorReader].
@@ -30,9 +41,23 @@ impl ResidentManager {
         self.metadata.entries()
     }
 
-    /// Insert or replace the resident vector for id.
-    pub fn put_vector(&mut self, id: Uuid, vector: &[f32]) -> piramid_core::error::Result<()> {
-        self.store.put(id, vector)
+    /// The partitions of the rows. None for a collection with an exact index.
+    pub fn partitions(&self) -> Option<&Partitions> {
+        self.partitions.as_ref()
+    }
+
+    /// The partitions of the rows, mutably. None for a collection with an exact index.
+    pub fn partitions_mut(&mut self) -> Option<&mut Partitions> {
+        self.partitions.as_mut()
+    }
+
+    /// Insert or replace the resident vector for id, and place its row in a partition.
+    pub fn put_vector(&mut self, id: Uuid, vector: &[f32]) -> Result<()> {
+        let ordinal = self.store.put(id, vector)?;
+        if let Some(partitions) = &mut self.partitions {
+            partitions.assign(ordinal, vector)?;
+        }
+        Ok(())
     }
 
     /// Insert or replace the resident metadata for id.
@@ -40,15 +65,42 @@ impl ResidentManager {
         self.metadata.put(id, metadata);
     }
 
-    /// Drop the vector and the metadata of id.
+    /// Drop the vector, the metadata and the partition entry of id.
     pub fn remove(&mut self, id: &Uuid) {
-        self.store.remove(id);
+        if let Some(ordinal) = self.store.remove(id) {
+            if let Some(partitions) = &mut self.partitions {
+                partitions.remove(ordinal);
+            }
+        }
         self.metadata.remove(id);
     }
 
-    /// Approximate bytes held by the vector store and the metadata store together.
+    /// Whether the partitions are untrained and the live count has reached train_after.
+    pub fn ivf_due(&self) -> bool {
+        self.partitions
+            .as_ref()
+            .is_some_and(|partitions| partitions.due(VectorReader::len(&self.store)))
+    }
+
+    /// Train the partitions over every live row, with the nlist the ivf settings give the live
+    /// count. Does nothing for a collection with an exact index.
+    pub fn train_ivf(&mut self) -> Result<()> {
+        let live = VectorReader::len(&self.store);
+        let Some(partitions) = &mut self.partitions else {
+            return Ok(());
+        };
+        let nlist = partitions.config().nlist_for(live);
+        let Some(slab) = self.store.as_slab() else {
+            return Err(piramid_core::error::SearchError::TooFewToTrain { nlist, live }.into());
+        };
+        partitions.train(&slab, nlist)
+    }
+
+    /// Approximate bytes held by the vector store, the metadata store and the partitions.
     pub fn memory_usage_bytes(&self) -> usize {
-        self.store.usage_bytes() + self.metadata.usage_bytes()
+        self.store.usage_bytes()
+            + self.metadata.usage_bytes()
+            + self.partitions.as_ref().map_or(0, Partitions::usage_bytes)
     }
 }
 

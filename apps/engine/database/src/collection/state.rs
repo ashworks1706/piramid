@@ -9,13 +9,15 @@ use piramid_core::{Document, Hit};
 use piramid_hardware::compute::Metric;
 
 use super::checkpoint::CheckpointManager;
-use crate::resident::ResidentManager;
+use crate::resident::{IvfStats, Partitions, ResidentManager};
 use crate::storage::manifest::CollectionMetadata;
 use crate::storage::record_store::RecordStore;
 use crate::storage::sidecars::{warm_file, EntryPointer};
 use crate::storage::vectors::VectorReader;
 use crate::storage::SidecarManager;
-use piramid_core::error::{ConfigError, Result, StorageError};
+use piramid_core::config::IndexConfig;
+use piramid_core::error::{ConfigError, Result, SearchError, StorageError};
+use piramid_hardware::compute::strategies::for_mode;
 
 /// One open collection: its data file, offsets, resident vectors and metadata, manifest and log.
 pub struct Collection {
@@ -55,6 +57,10 @@ impl Collection {
                 current.quantization != next.quantization,
                 "runtime.quantization",
             ),
+            (
+                current.search.index != next.search.index,
+                "runtime.search.index",
+            ),
             (current.memory != next.memory, "runtime.memory"),
             (current.hardware != next.hardware, "startup.hardware"),
             (
@@ -80,6 +86,9 @@ impl Collection {
                 "{setting} changed; it applies when the collection is opened"
             ))
             .into());
+        }
+        if let Some(partitions) = self.resident.partitions_mut() {
+            partitions.set_kernels(for_mode(next.execution)?);
         }
         self.config.search.parallel = next.search.parallel;
         self.config.limits = next.limits;
@@ -164,16 +173,83 @@ impl Collection {
         self.page(0, usize::MAX)
     }
 
-    /// Replace the resident vectors and metadata with those of every document the offsets name.
+    /// Replace the resident vectors and metadata with those of every document the offsets name,
+    /// then train the partitions when they are due.
     pub(crate) fn load_resident(&mut self) -> Result<()> {
-        let mut resident = ResidentManager::new();
+        let mut resident = self.empty_resident()?;
         for (id, pointer) in &self.offsets {
             let document = self.record_store.read_document(pointer)?;
             resident.put_vector(*id, document.vector())?;
             resident.put_metadata(*id, document.metadata);
         }
         self.resident = resident;
+        self.train_ivf_if_due()
+    }
+
+    /// Empty resident state for the configured index. An ivf index takes the centroids of the ivf
+    /// sidecar when they were trained under the metric, width and nlist of this collection.
+    fn empty_resident(&self) -> Result<ResidentManager> {
+        let IndexConfig::Ivf(ivf) = self.config.search.index else {
+            return Ok(ResidentManager::new());
+        };
+        let metric = self.metric();
+        let centroids = SidecarManager::at(&self.path)
+            .load_centroids()?
+            .filter(|centroids| {
+                centroids.metric == metric
+                    && Some(centroids.dim) == self.manifest.dimensions
+                    && centroids.nlist() >= ivf.nprobe
+                    && ivf.nlist.is_none_or(|nlist| nlist == centroids.nlist())
+            });
+        Ok(ResidentManager::with_partitions(Partitions::new(
+            ivf,
+            metric,
+            for_mode(self.config.execution)?,
+            centroids,
+        )))
+    }
+
+    /// Train the ivf partitions once the live count reaches train_after.
+    pub(crate) fn train_ivf_if_due(&mut self) -> Result<()> {
+        if self.resident.ivf_due() {
+            self.train_ivf()?;
+        }
         Ok(())
+    }
+
+    /// Counts and sizes of the ivf partitions. None for a collection with an exact index.
+    pub fn ivf_stats(&self) -> Option<IvfStats> {
+        self.resident.partitions().map(Partitions::stats)
+    }
+
+    /// Train the ivf partitions over every live document now, replacing any earlier centroids, and
+    /// persist the centroids to the ivf sidecar.
+    pub fn train_ivf(&mut self) -> Result<IvfStats> {
+        if self.resident.partitions().is_none() {
+            return Err(SearchError::NotIvf {
+                collection: self.manifest.name.clone(),
+                setting: "training",
+            }
+            .into());
+        }
+        let started = std::time::Instant::now();
+        self.resident.train_ivf()?;
+        let partitions = self.resident.partitions().ok_or_else(|| {
+            StorageError::CorruptedData("the ivf partitions vanished while training".into())
+        })?;
+        if let Some(centroids) = partitions.centroids() {
+            SidecarManager::at(&self.path).save_centroids(centroids)?;
+        }
+        let stats = partitions.stats();
+        tracing::info!(
+            target: "piramid::writes",
+            collection = %self.manifest.name,
+            nlist = stats.nlist,
+            live = self.offsets.len(),
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            "trained ivf partitions"
+        );
+        Ok(stats)
     }
 
     /// Refuse a write while a committed compaction is unfinished in memory.

@@ -147,6 +147,7 @@ pub async fn search_by_text(
         metric,
         piramid_database::search::SearchParams {
             filter: filter.as_ref(),
+            nprobe: req.nprobe,
             ..Default::default()
         },
     )?;

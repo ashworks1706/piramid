@@ -72,3 +72,7 @@ config.local.yaml
 
 # Local research workspace (louped): experiments, notes and runs about Piramid. Kept out of the repo.
 research/
+
+# Local model checkpoints and agent tooling.
+/models/
+/.agents/

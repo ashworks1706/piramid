@@ -136,7 +136,7 @@ fn removed_search_fields_are_refused_as_unknown() {
     use piramid_serving::services::api::{SearchRequest, TextSearchRequest};
     use serde_json::json;
 
-    for field in ["ef", "nprobe", "filter_overfetch", "min_score"] {
+    for field in ["ef", "filter_overfetch", "min_score"] {
         let mut search = json!({"vectors": [[1.0]]});
         search[field] = json!(2);
         let error = serde_json::from_value::<SearchRequest>(search)

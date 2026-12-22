@@ -4,7 +4,7 @@
 
 Piramid is an inference runtime and vector database. The runtime owns model execution,
 KV-cache management, scheduling, and serving. The database owns durable collections, document
-lifecycle, exact vector search, and metadata filtering. Each remains useful independently.
+lifecycle, exact and IVF vector search, and metadata filtering. Each remains useful independently.
 
 Work starts from a measured bottleneck. Report latency, throughput, peak memory, and resource cost
 on a fixed workload; include output quality and retrieval quality when a change can affect them.
@@ -109,8 +109,8 @@ Retrieval and generation in one process, with unmodified models. Also the baseli
 
 ## Out of scope
 
-- approximate nearest neighbour index families such as HNSW and IVF
+- graph index families such as HNSW
 - multi-node clustering and routing
-- near-duplicate search and range search
-- vector database features beyond the current durable-collection and exact-search scope
+- near-duplicate search
+- vector database features beyond durable collections with exact and IVF search
 

@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::durable::write_atomic;
 use super::offsets::EntryPointer;
+use crate::storage::centroids::Centroids;
 use crate::storage::codec;
 use crate::storage::manifest::CollectionMetadata;
 use piramid_core::error::{Result, StorageError};
@@ -31,12 +32,13 @@ impl<'a> SidecarManager<'a> {
     }
 
     /// Every suffix this type appends to a base path, including the index sidecar from Piramid 0.2.
-    pub const SUFFIXES: [&'static str; 8] = [
+    pub const SUFFIXES: [&'static str; 9] = [
         ".wal.db",
         ".wal.meta",
         ".offsets.db",
         ".manifest.db",
         ".vecindex.db",
+        ".ivf.db",
         ".compact",
         ".compact.offsets",
         ".compact.commit",
@@ -60,7 +62,7 @@ impl<'a> SidecarManager<'a> {
         format!("{}.wal.meta", self.base)
     }
 
-    /// Path of the offset-index sidecar: uuid to a byte range in the record file.
+    /// Path of the offsets sidecar: uuid to a byte range in the record file.
     pub fn offsets_path(&self) -> String {
         format!("{}.offsets.db", self.base)
     }
@@ -68,6 +70,11 @@ impl<'a> SidecarManager<'a> {
     /// Path of the manifest sidecar: schema version, name, dimensions, counts.
     pub fn manifest_path(&self) -> String {
         format!("{}.manifest.db", self.base)
+    }
+
+    /// Path of the ivf sidecar: the trained centroids of an inverted-file index.
+    pub fn ivf_path(&self) -> String {
+        format!("{}.ivf.db", self.base)
     }
 
     /// Path of the record file a compaction rewrites live documents into.
@@ -118,6 +125,22 @@ impl<'a> SidecarManager<'a> {
             return Ok(None);
         };
         CollectionMetadata::decode(&bytes).map(Some)
+    }
+
+    /// Persist the trained centroids.
+    pub fn save_centroids(&self, centroids: &Centroids) -> Result<()> {
+        Self::write_bincode(&self.ivf_path(), centroids)
+    }
+
+    /// Load the trained centroids. A missing sidecar is an index not trained yet.
+    pub fn load_centroids(&self) -> Result<Option<Centroids>> {
+        let path = self.ivf_path();
+        let Some(data) = Self::read_optional(&path)? else {
+            return Ok(None);
+        };
+        codec::decode(&data).map(Some).map_err(|e| {
+            StorageError::CorruptedSidecar(format!("failed to decode {path}: {e}")).into()
+        })
     }
 
     /// Record the last checkpointed WAL sequence, atomically via a temp file.

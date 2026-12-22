@@ -40,8 +40,9 @@ impl VectorStore {
         self.free.len()
     }
 
-    /// Inserts or replaces the vector for id; a width other than the store's stride is an error.
-    pub fn put(&mut self, id: Uuid, vector: &[f32]) -> Result<()> {
+    /// Inserts or replaces the vector for id and returns its row ordinal; a width other than the
+    /// store's stride is an error.
+    pub fn put(&mut self, id: Uuid, vector: &[f32]) -> Result<u32> {
         let dim = *self.dim.get_or_insert(vector.len());
         if vector.len() != dim {
             return Err(ServerError::InvalidRequest(format!(
@@ -56,16 +57,15 @@ impl VectorStore {
         };
         let start = ordinal as usize * dim;
         self.slab[start..start + dim].copy_from_slice(vector);
-        Ok(())
+        Ok(ordinal)
     }
 
-    /// Remove the vector for id, leaving its row as a hole.
-    pub fn remove(&mut self, id: &Uuid) {
-        let Some(ordinal) = self.ordinals.remove(id) else {
-            return;
-        };
+    /// Remove the vector for id, leaving its row as a hole, and return the ordinal it held.
+    pub fn remove(&mut self, id: &Uuid) -> Option<u32> {
+        let ordinal = self.ordinals.remove(id)?;
         self.live[ordinal as usize] = false;
         self.free.push(ordinal);
+        Some(ordinal)
     }
 
     /// Resident bytes: the slab, the two id maps and the liveness of each row.

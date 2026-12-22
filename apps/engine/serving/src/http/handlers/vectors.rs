@@ -1,4 +1,4 @@
-//! Document insert, read, delete, upsert and search endpoints.
+//! Document insert, read, delete, upsert, search and range search endpoints.
 
 use axum::{
     extract::{Extension, Path, Query, State},
@@ -62,6 +62,22 @@ pub async fn search_vectors(
     Json(req): Json<SearchRequest>,
 ) -> Result<Json<SearchResponse>> {
     Ok(Json(vector::search_vectors(
+        &state,
+        collection,
+        request_id.0.as_str(),
+        req,
+    )?))
+}
+
+/// POST /api/collections/{collection}/search/range: returns every document scoring at least
+/// min_score, up to k per query.
+pub async fn range_search_vectors(
+    State(state): State<SharedState>,
+    Path(collection): Path<String>,
+    Extension(request_id): Extension<RequestId>,
+    Json(req): Json<RangeSearchRequest>,
+) -> Result<Json<SearchResponse>> {
+    Ok(Json(vector::range_search_vectors(
         &state,
         collection,
         request_id.0.as_str(),

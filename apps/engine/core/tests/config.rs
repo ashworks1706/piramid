@@ -6,7 +6,8 @@
 //! Configuration parsing, defaults and validation.
 
 use piramid_core::config::{
-    Config, ConsoleConfig, HardwareProfile, LogLevel, QuantizationLevel, QuantizationStage,
+    Config, ConsoleConfig, HardwareProfile, IndexConfig, IvfConfig, LogLevel, QuantizationLevel,
+    QuantizationStage,
 };
 use piramid_hardware::compute::Metric;
 
@@ -104,6 +105,80 @@ fn removed_index_and_cache_keys_are_unknown() {
             .unwrap_err()
             .to_string();
         assert!(err.contains("unknown field"), "{yaml}: {err}");
+    }
+}
+
+#[test]
+fn the_index_defaults_to_exact_and_parses_an_ivf_block() {
+    assert_eq!(
+        Config::default().runtime.search.index,
+        IndexConfig::Exact {}
+    );
+
+    let cfg: Config = yaml_serde::from_str(
+        "runtime:\n  search:\n    index:\n      kind: ivf\n      nlist: 64\n      nprobe: 4\n",
+    )
+    .unwrap();
+    let IndexConfig::Ivf(ivf) = cfg.runtime.search.index else {
+        panic!("expected an ivf index, got {:?}", cfg.runtime.search.index);
+    };
+    assert_eq!(ivf.nlist, Some(64));
+    assert_eq!(ivf.nprobe, 4);
+    assert_eq!(ivf.train_after, IvfConfig::default().train_after);
+    assert_eq!(ivf.max_iterations, IvfConfig::default().max_iterations);
+    cfg.validate().unwrap();
+    assert_eq!(
+        cfg.to_collection_config().search.index,
+        IndexConfig::Ivf(ivf)
+    );
+}
+
+#[test]
+fn an_ivf_key_under_an_exact_index_is_an_unknown_field() {
+    let err = yaml_serde::from_str::<Config>(
+        "runtime:\n  search:\n    index:\n      kind: exact\n      nprobe: 4\n",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("unknown field"), "{err}");
+}
+
+#[test]
+fn an_ivf_index_that_cannot_be_trained_or_probed_is_refused() {
+    let refused = [
+        IvfConfig {
+            nprobe: 0,
+            ..IvfConfig::default()
+        },
+        IvfConfig {
+            nlist: Some(0),
+            ..IvfConfig::default()
+        },
+        IvfConfig {
+            max_iterations: 0,
+            ..IvfConfig::default()
+        },
+        IvfConfig {
+            nlist: Some(16),
+            train_after: 8,
+            ..IvfConfig::default()
+        },
+        IvfConfig {
+            nlist: Some(4),
+            nprobe: 8,
+            ..IvfConfig::default()
+        },
+        IvfConfig {
+            nprobe: 8,
+            train_after: 4,
+            ..IvfConfig::default()
+        },
+    ];
+    for ivf in refused {
+        let mut cfg = Config::default();
+        cfg.runtime.search.index = IndexConfig::Ivf(ivf);
+        let err = cfg.validate().unwrap_err();
+        assert!(err.contains("runtime.search.index"), "{ivf:?}: {err}");
     }
 }
 

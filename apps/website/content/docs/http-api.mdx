@@ -21,10 +21,41 @@ curl -X POST localhost:6333/api/collections/docs/search/text -H 'Content-Type: a
   -d '{"query": "crash safety", "k": 5, "filter": {"topic": {"eq": "a"}}}'
 curl -X POST localhost:6333/api/collections/notes/search -H 'Content-Type: application/json' \
   -d '{"vectors": [[0.1, 0.2, 0.3, 0.4]], "k": 5}'
+
+# Every document scoring at least min_score, up to k per query vector
+curl -X POST localhost:6333/api/collections/notes/search/range -H 'Content-Type: application/json' \
+  -d '{"vectors": [[0.1, 0.2, 0.3, 0.4]], "min_score": 0.8, "k": 100}'
 ```
 
-Lists are positional. Search is an exact scan; a filter maps a metadata field to `eq`, `ne`, `gt`,
-`gte`, `lt`, `lte` or `in`.
+Lists are positional. A filter maps a metadata field to `eq`, `ne`, `gt`, `gte`, `lt`, `lte` or
+`in`.
+
+## Indexes
+
+A collection searches with the index `runtime.search.index` names when it opens.
+
+- **exact** (the default) scores every stored vector. A filtered query returns `k` hits whenever `k`
+  documents match.
+- **ivf** groups vectors under their nearest centroid and scores only the `nprobe` nearest groups.
+  Search is faster and recall is lower; raising `nprobe` trades latency for recall, and
+  `nprobe` equal to `nlist` scores every vector. A filtered query returns at most the matches
+  inside the groups it scores. Until the collection holds `train_after` documents, every query
+  scores every vector.
+
+`search`, `search/range` and `search/text` take `nprobe` to override the configured value for one
+request. It is refused on an exact collection and outside 1 to `nlist`.
+
+```bash
+# How the collection finds candidates: {"kind": "exact"}, or the ivf partitions and their sizes
+curl localhost:6333/api/collections/notes/index
+
+# Train the ivf partitions over every document now, replacing the centroids
+curl -X POST localhost:6333/api/collections/notes/index/train
+```
+
+Training happens on its own when the collection reaches `train_after`. Train again after the data
+has changed a lot: new documents join the nearest existing group, so groups drift as the corpus
+does.
 
 ## Generation
 

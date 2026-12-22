@@ -1,9 +1,11 @@
-//! Query execution: scores the query against every stored vector and keeps the best k that match.
+//! Query execution: scores the query against every stored vector, or against the rows of the
+//! partitions nearest it, and keeps the best k that match.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::storage::vectors::VectorReader;
+use crate::resident::Partitions;
+use crate::storage::vectors::{VectorReader, VectorSlab};
 use piramid_core::error::{Result, StorageError};
 use piramid_core::metadata::{Filter, Metadata};
 use piramid_core::Document;
@@ -21,6 +23,11 @@ pub struct SearchParams<'a> {
     pub mode: ExecutionMode,
     /// Metadata predicate every hit satisfies.
     pub filter: Option<&'a Filter>,
+    /// Partitions scored when the target is partitioned and trained. The configured nprobe when
+    /// None.
+    pub nprobe: Option<usize>,
+    /// Lowest score a hit may have.
+    pub min_score: Option<f32>,
 }
 
 impl Default for SearchParams<'_> {
@@ -28,6 +35,8 @@ impl Default for SearchParams<'_> {
         Self {
             mode: ExecutionMode::Auto,
             filter: None,
+            nprobe: None,
+            min_score: None,
         }
     }
 }
@@ -38,9 +47,12 @@ pub struct SearchTarget<'a> {
     pub vectors: &'a dyn VectorReader,
     /// The metadata of every stored document, for filter evaluation.
     pub metadata: &'a HashMap<Uuid, Metadata>,
+    /// The partitions of the rows of vectors. None scores every vector.
+    pub partitions: Option<&'a Partitions>,
 }
 
-/// The k best hits for query under metric among matching documents, best first.
+/// The k best hits for query under metric among matching documents at or above min_score, best
+/// first. Trained partitions limit the candidates to the rows of the nprobe nearest partitions.
 pub fn search(
     target: &SearchTarget<'_>,
     query: &[f32],
@@ -58,9 +70,26 @@ pub fn search(
     }
     piramid_core::validation::validate_dimensions(query, dim)?;
 
-    let mut top = TopK::new(k, target.vectors.len(), target.metadata, params.filter);
-    match target.vectors.as_slab() {
-        Some(slab) => {
+    let mut top = TopK::new(
+        k,
+        target.vectors.len(),
+        target.metadata,
+        params.filter,
+        params.min_score,
+    );
+    let trained = target
+        .partitions
+        .filter(|partitions| partitions.nlist().is_some());
+    match (trained, target.vectors.as_slab()) {
+        (Some(partitions), Some(slab)) => {
+            let nprobe = params.nprobe.unwrap_or(partitions.config().nprobe);
+            let lists = partitions.nearest_lists(query, nprobe, kernels)?;
+            let rows = lists
+                .iter()
+                .flat_map(|list| partitions.list(*list).iter().copied());
+            score_rows(query, &slab, rows, metric, kernels, &mut top)?;
+        }
+        (None, Some(slab)) => {
             let mut scores = vec![0.0; slab.rows()];
             score(query, slab.data, slab.dim, &mut scores, metric, kernels)?;
             for ((id, live), score) in slab.ids.iter().zip(slab.live).zip(scores) {
@@ -69,7 +98,7 @@ pub fn search(
                 }
             }
         }
-        None => {
+        (_, None) => {
             let rows = CHUNK.min(target.vectors.len());
             let mut ids: Vec<Uuid> = Vec::with_capacity(rows);
             let mut block = vec![0.0; rows * dim];
@@ -137,6 +166,40 @@ pub fn search_batch(
     }
 }
 
+/// Scores query against the given rows of slab, one gathered block of rows at a time.
+fn score_rows(
+    query: &[f32],
+    slab: &VectorSlab<'_>,
+    rows: impl Iterator<Item = u32>,
+    metric: Metric,
+    kernels: &dyn DistanceKernels,
+    top: &mut TopK<'_>,
+) -> Result<()> {
+    let dim = slab.dim;
+    let mut ordinals: Vec<u32> = Vec::with_capacity(CHUNK);
+    let mut block = Vec::with_capacity(CHUNK * dim);
+    let mut out = vec![0.0; CHUNK];
+    let mut rows = rows.peekable();
+    while rows.peek().is_some() {
+        ordinals.clear();
+        ordinals.extend(rows.by_ref().take(CHUNK));
+        block.clear();
+        for ordinal in &ordinals {
+            let start = *ordinal as usize * dim;
+            let row = slab.data.get(start..start + dim).ok_or_else(|| {
+                StorageError::CorruptedData(format!("partition row {ordinal} is past the slab"))
+            })?;
+            block.extend_from_slice(row);
+        }
+        let out = &mut out[..ordinals.len()];
+        score(query, &block, dim, out, metric, kernels)?;
+        for (ordinal, score) in ordinals.iter().zip(out.iter()) {
+            top.offer(slab.ids[*ordinal as usize], *score);
+        }
+    }
+    Ok(())
+}
+
 fn score(
     query: &[f32],
     rows: &[f32],
@@ -194,6 +257,7 @@ struct TopK<'a> {
     heap: BinaryHeap<Candidate>,
     metadata: &'a HashMap<Uuid, Metadata>,
     filter: Option<&'a Filter>,
+    min_score: Option<f32>,
 }
 
 impl<'a> TopK<'a> {
@@ -203,18 +267,24 @@ impl<'a> TopK<'a> {
         stored: usize,
         metadata: &'a HashMap<Uuid, Metadata>,
         filter: Option<&'a Filter>,
+        min_score: Option<f32>,
     ) -> Self {
         Self {
             k,
             heap: BinaryHeap::with_capacity(k.min(stored)),
             metadata,
             filter,
+            min_score,
         }
     }
 
     /// Whether a candidate would enter the current top k, before the filter is consulted.
     fn improves(&self, candidate: &Candidate) -> bool {
-        if candidate.score.is_nan() {
+        if candidate.score.is_nan()
+            || self
+                .min_score
+                .is_some_and(|min_score| candidate.score < min_score)
+        {
             return false;
         }
         self.heap.len() < self.k || self.heap.peek().is_some_and(|worst| candidate < worst)

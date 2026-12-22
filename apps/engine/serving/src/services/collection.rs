@@ -1,4 +1,4 @@
-//! Collection lifecycle and compaction operations.
+//! Collection lifecycle, compaction and index operations.
 
 use std::time::Instant;
 
@@ -95,6 +95,53 @@ pub fn collection_count(state: &SharedState, collection: String) -> Result<Count
 
     Ok(CountResponse {
         count: collection_guard.count(),
+    })
+}
+
+fn index_response(collection: &piramid_database::Collection) -> IndexResponse {
+    match collection.ivf_stats() {
+        None => IndexResponse::Exact,
+        Some(stats) => IndexResponse::Ivf {
+            nlist: stats.nlist,
+            nprobe: stats.nprobe,
+            train_after: stats.train_after,
+            list_sizes: stats.list_sizes,
+        },
+    }
+}
+
+/// How a collection finds the candidates a query scores.
+pub fn index_info(state: &SharedState, collection: String) -> Result<IndexResponse> {
+    state.ensure_available()?;
+    validation::validate_collection_name(&collection)?;
+    let collection_handle = state.get_existing_collection(&collection)?;
+    let lock_start = Instant::now();
+    let collection_guard = collection_handle.read();
+    record_lock_read(
+        state.collection_manager.tracker(&collection).as_deref(),
+        lock_start,
+    );
+    Ok(index_response(&collection_guard))
+}
+
+/// Train the ivf index of a collection over every live document, replacing its centroids.
+#[tracing::instrument(
+    name = "train_index",
+    target = "piramid::writes",
+    skip_all,
+    fields(collection = %collection)
+)]
+pub fn train_index(state: &SharedState, collection: String) -> Result<TrainIndexResponse> {
+    state.ensure_available()?;
+    validation::validate_collection_name(&collection)?;
+    let collection_handle = state.get_existing_collection(&collection)?;
+    let mut collection_guard = collection_handle.write();
+    let start = Instant::now();
+    collection_guard.train_ivf()?;
+    let duration = start.elapsed();
+    Ok(TrainIndexResponse {
+        index: index_response(&collection_guard),
+        latency_ms: duration.as_secs_f32() * 1000.0,
     })
 }
 

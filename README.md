@@ -8,12 +8,13 @@ Piramid is written in Rust and combines an LLM inference runtime with a vector d
 
 The runtime executes supported language-model checkpoints, manages generation and the KV cache,
 and serves requests over HTTP. The database stores documents, embeddings, and metadata in durable
-collections with exact vector search and metadata filtering. Collections remain searchable with
+collections with exact or IVF vector search, range search and metadata filtering. Collections remain searchable with
 no generation model loaded.
 
 ## Status and direction
 
-- **Implemented:** persistent collections, exact vector search on CPU or CUDA, embedding providers,
+- **Implemented:** persistent collections, exact and IVF vector search on CPU or CUDA, range search,
+  embedding providers,
   and generation with supported Qwen2 and Qwen3 checkpoints through Candle.
 - **Systems work:** profiling, GPU memory use, KV-cache management, batching, scheduling, and
   execution overhead, measured on stated workloads.
