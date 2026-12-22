@@ -215,8 +215,10 @@ fn bundle_reports_the_inference_settings_and_what_the_build_can_load() {
         "{text}"
     );
     assert!(text.contains("No model was loaded."), "{text}");
-    let refused = text.contains("this build has no inference-candle feature");
-    assert_eq!(refused, !cfg!(feature = "inference-candle"), "{text}");
+    assert!(
+        text.contains("this build has no decoder backend yet"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -269,8 +271,10 @@ fn bundle_reports_the_embedding_provider_or_its_absence() {
     assert!(text.contains("dtype      bf16"), "{text}");
     assert!(text.contains("max_tokens 512"), "{text}");
     assert!(text.contains("cache      on, 10000 entries"), "{text}");
-    let refused = text.contains("The piramid provider needs the inference-candle feature");
-    assert_eq!(refused, !cfg!(feature = "inference-candle"), "{text}");
+    assert!(
+        text.contains("The piramid provider has no decoder backend yet"),
+        "{text}"
+    );
 }
 
 #[test]

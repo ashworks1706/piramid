@@ -7,7 +7,7 @@ yanked = "warn"
 ignore = [
   # bincode is unmaintained with no patched release; the advisory is informational.
   "RUSTSEC-2025-0141",
-  # paste is unmaintained with no patched release; candle pulls it in through gemm.
+  # paste is unmaintained with no patched release; tokenizers pulls it in.
   "RUSTSEC-2024-0436",
 ]
 

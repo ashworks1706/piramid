@@ -119,7 +119,7 @@ impl InferenceManager {
     pub fn load(
         config: &InferenceConfig,
         hardware: &HardwareConfig,
-        gpu: Option<&GpuManager>,
+        _gpu: Option<&GpuManager>,
         hook: Arc<dyn RetrievalHook>,
     ) -> Result<Self, InferenceError> {
         config.validate().map_err(InferenceError::Load)?;
@@ -143,16 +143,7 @@ impl InferenceManager {
             )
         });
         let hook_name = hook.name();
-        let loaded = start(
-            config,
-            &dir,
-            &tokenizer_dir,
-            spec,
-            &device,
-            gpu,
-            template.eos_text(),
-            hook,
-        )?;
+        let loaded = start()?;
         tracing::info!(
             target: "piramid::inference",
             model = %model_name,
@@ -293,162 +284,13 @@ struct Started {
     reservations: Vec<Reservation>,
 }
 
-#[cfg(not(feature = "inference-candle"))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mirrors the inference-candle start"
-)]
-fn start(
-    _config: &InferenceConfig,
-    _dir: &Path,
-    _tokenizer_dir: &Path,
-    _spec: ModelSpec,
-    _device: &str,
-    _gpu: Option<&GpuManager>,
-    _eos_text: Option<&str>,
-    _hook: Arc<dyn RetrievalHook>,
-) -> Result<Started, InferenceError> {
+fn start() -> Result<Started, InferenceError> {
     Err(InferenceError::Unavailable(
-        "runtime.inference.enabled needs a build with the inference-candle feature".to_string(),
+        "no decoder backend is implemented yet".to_string(),
     ))
 }
 
-#[cfg(feature = "inference-candle")]
-#[allow(clippy::too_many_arguments, reason = "one parameter per load input")]
-fn start(
-    config: &InferenceConfig,
-    dir: &Path,
-    tokenizer_dir: &Path,
-    spec: ModelSpec,
-    device: &str,
-    gpu: Option<&GpuManager>,
-    eos_text: Option<&str>,
-    hook: Arc<dyn RetrievalHook>,
-) -> Result<Started, InferenceError> {
-    use piramid_hardware::gpu::MemoryPool;
-
-    use crate::inference::architecture::{DecoderModel, StepBatch, StepSequence};
-    use crate::inference::backends::candle::loader::load_decoder;
-    use crate::inference::backends::tokenizers::JsonTokenizer;
-    use crate::inference::batching::scheduler::{Scheduler, SchedulerLimits};
-    use crate::inference::batching::worker::{self, WorkerContext};
-    use crate::inference::forward::{Driver, SequenceProgress};
-    use crate::inference::kv_cache::BlockAllocator;
-
-    let tokenizer: Arc<dyn Tokenizer> = Arc::new(JsonTokenizer::load(tokenizer_dir)?);
-    let eos_token_ids = eos_set(&spec.eos_token_ids, eos_text, tokenizer.as_ref())?;
-    let architecture = spec.architecture;
-
-    let on_gpu = device.starts_with("cuda:");
-    let gpu = match (on_gpu, gpu) {
-        (true, Some(gpu)) => Some(gpu),
-        (true, None) => {
-            return Err(InferenceError::Unavailable(format!(
-                "{device} needs the GPU the gpu profile opens at startup"
-            )))
-        }
-        (false, _) => None,
-    };
-    let mut reservations = Vec::new();
-    if let Some(gpu) = gpu {
-        let precision = crate::inference::backends::candle::loader::weight_precision(
-            config.dtype,
-            spec.stored_precision,
-            true,
-        );
-        let bytes = spec.parameter_count() * precision.bytes() as u64;
-        reservations.push(
-            gpu.budget()
-                .reserve(MemoryPool::Weights, bytes)
-                .map_err(|e| InferenceError::Load(format!("model weights: {e}")))?,
-        );
-    }
-    let loaded = load_decoder(dir, spec, device, config.dtype, config.kv_cache.dtype)?;
-    let mut model = loaded.model;
-    let runtime = loaded.runtime;
-
-    let layout = model.kv_layout();
-    let budget = kv_budget(config, runtime.ordinal(), gpu)?;
-    let page_size = config.kv_cache.page_size;
-    let blocks = layout.blocks_within(budget, page_size);
-    if blocks == 0 {
-        return Err(InferenceError::Load(format!(
-            "a {budget} byte key/value budget holds no page of {page_size} tokens at {} bytes per token",
-            layout.bytes_per_token()
-        )));
-    }
-    if let Some(gpu) = gpu {
-        let bytes = (blocks * page_size * layout.bytes_per_token()) as u64;
-        reservations.push(
-            gpu.budget()
-                .reserve(MemoryPool::KvCache, bytes)
-                .map_err(|e| InferenceError::Load(format!("key/value cache: {e}")))?,
-        );
-    }
-    model.allocate_cache(blocks * page_size)?;
-
-    let mut driver = Driver::new(model, hook);
-    if config.warmup {
-        let batch = StepBatch {
-            sequences: vec![StepSequence {
-                tokens: vec![0],
-                start: 0,
-                write_slots: vec![0],
-                context_slots: vec![0],
-                logits: true,
-            }],
-        };
-        let progress = [SequenceProgress {
-            tokens: &[0],
-            first_step: false,
-            finished_chunk: None,
-        }];
-        driver.step(&batch, &progress)?;
-    }
-
-    let batching = &config.batching;
-    let limits = SchedulerLimits {
-        max_batch_size: batching.max_batch_size,
-        max_queue_depth: batching.max_queue_depth,
-        max_batched_tokens: batching.max_batched_tokens,
-        continuous: batching.continuous,
-        chunked_prefill: batching.chunked_prefill,
-        prefill_chunk_tokens: batching.prefill_chunk_tokens,
-        queue_timeout: batching
-            .queue_timeout_ms
-            .map(std::time::Duration::from_millis),
-        max_sequence_length: config.max_sequence_length,
-    };
-    let scheduler = Scheduler::new(
-        limits,
-        BlockAllocator::new(blocks, page_size, config.kv_cache.prefix_sharing),
-    );
-    let metrics = Arc::new(InferenceMetrics::default());
-    let context = WorkerContext {
-        tokenizer: tokenizer.clone(),
-        eos_token_ids,
-        metrics: metrics.clone(),
-        chunk_tokens: config.fusion.chunk_tokens,
-        max_sequence_length: config.max_sequence_length,
-    };
-    let (commands, receiver) = mpsc::unbounded_channel();
-    let thread = std::thread::Builder::new()
-        .name("piramid-inference".to_string())
-        .spawn(move || worker::run(driver, scheduler, context, receiver))
-        .map_err(|e| InferenceError::Load(format!("inference thread: {e}")))?;
-    Ok(Started {
-        architecture,
-        tokenizer,
-        metrics,
-        commands,
-        thread,
-        kv_blocks: blocks,
-        reservations,
-    })
-}
-
 /// The token ids that end a generation: the checkpoint's plus the chat template's eos_token.
-#[cfg(feature = "inference-candle")]
 pub fn eos_set(
     checkpoint: &[u32],
     eos_text: Option<&str>,
@@ -469,37 +311,4 @@ pub fn eos_set(
         ));
     }
     Ok(ids)
-}
-
-/// Bytes the key/value cache may take.
-#[cfg(feature = "inference-candle")]
-fn kv_budget(
-    config: &InferenceConfig,
-    ordinal: Option<usize>,
-    gpu: Option<&GpuManager>,
-) -> Result<u64, InferenceError> {
-    let cache = &config.kv_cache;
-    match (ordinal, gpu) {
-        (Some(_), Some(gpu)) => {
-            let free = gpu
-                .device()
-                .available_memory_bytes()
-                .map_err(|e| InferenceError::Load(format!("free device memory: {e}")))?;
-            let share = (free as f64 * f64::from(cache.device_fraction)) as u64;
-            let pool = gpu
-                .budget()
-                .available(piramid_hardware::gpu::MemoryPool::KvCache);
-            let bound = share.min(pool);
-            Ok(cache.max_bytes.map_or(bound, |max| max.min(bound)))
-        }
-        (Some(ordinal), None) => Err(InferenceError::Unavailable(format!(
-            "cuda:{ordinal} needs the GPU the gpu profile opens at startup"
-        ))),
-        (None, _) => cache.max_bytes.ok_or_else(|| {
-            InferenceError::Load(
-                "runtime.inference.kv_cache.max_bytes is required when the model runs on the cpu"
-                    .to_string(),
-            )
-        }),
-    }
 }

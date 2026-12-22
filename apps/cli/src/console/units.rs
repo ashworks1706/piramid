@@ -40,7 +40,7 @@ fn tasks() -> Vec<Unit> {
         task_static(&["fmt"], "format every unit in place"),
         task_static(
             &["check-features"],
-            "compile-check gpu-cuda, inference-candle, all features",
+            "compile-check gpu-cuda and all features",
         ),
         task_static(&["doc"], "rustdoc, warnings are errors"),
         task_static(&["bench"], "criterion, results in target/criterion"),

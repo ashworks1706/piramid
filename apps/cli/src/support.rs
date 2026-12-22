@@ -24,9 +24,6 @@ const SECRET_MARKERS: &[&str] = &[
 /// Environment variables Piramid reads, by prefix, reported beside the resolved config.
 const REPORTED_PREFIXES: &[&str] = &["PIRAMID_", "CONFIG_FILE", "OPENAI_API_KEY"];
 
-/// Whether this build carries the inference-candle feature.
-const INFERENCE_CANDLE: bool = cfg!(feature = "inference-candle");
-
 /// Whether this build carries the gpu-cuda feature.
 const GPU_CUDA: bool = cfg!(feature = "gpu-cuda");
 
@@ -93,11 +90,7 @@ fn version(out: &mut String) {
 fn build_features(out: &mut String) {
     let _ = writeln!(out, "## Build features");
     let _ = writeln!(out);
-    for (name, enabled) in [
-        ("gpu-cuda", GPU_CUDA),
-        ("inference-candle", INFERENCE_CANDLE),
-        ("otel", cfg!(feature = "otel")),
-    ] {
+    for (name, enabled) in [("gpu-cuda", GPU_CUDA), ("otel", cfg!(feature = "otel"))] {
         let _ = writeln!(out, "{name:<18} {}", on_off(enabled));
     }
     let _ = writeln!(out);
@@ -296,10 +289,10 @@ fn inference(out: &mut String, inference: &InferenceConfig, hardware: &HardwareC
         wire_name(&kv.preemption)
     );
     let _ = writeln!(out);
-    if inference.enabled && !INFERENCE_CANDLE {
+    if inference.enabled {
         let _ = writeln!(
             out,
-            "Inference is enabled and this build has no inference-candle feature, so serve refuses to start."
+            "Inference is enabled and this build has no decoder backend yet, so serve refuses to start."
         );
     }
     let _ = writeln!(
@@ -362,10 +355,10 @@ fn embedding(out: &mut String, config: &Config) {
         }
     );
     let _ = writeln!(out);
-    if embedding.provider == EmbeddingProvider::Piramid && !INFERENCE_CANDLE {
+    if embedding.provider == EmbeddingProvider::Piramid {
         let _ = writeln!(
             out,
-            "The piramid provider needs the inference-candle feature, which this build lacks, so serve refuses to start."
+            "The piramid provider has no decoder backend yet, so serve refuses to start."
         );
         let _ = writeln!(out);
     }

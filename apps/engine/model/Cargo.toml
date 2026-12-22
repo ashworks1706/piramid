@@ -23,20 +23,11 @@ tracing.workspace = true
 rand.workspace = true
 minijinja.workspace = true
 minijinja-contrib.workspace = true
-candle-core = { workspace = true, optional = true }
-candle-nn = { workspace = true, optional = true }
-tokenizers = { workspace = true, optional = true }
+tokenizers.workspace = true
 
 [features]
 default = []
-inference-candle = ["dep:candle-core", "dep:candle-nn", "dep:tokenizers"]
-gpu-cuda = ["piramid-hardware/gpu-cuda", "candle-core?/cuda", "candle-nn?/cuda"]
-# Tiny randomly initialised models for the crate's own tests; compiled only for them.
-test-support = []
-
-[dev-dependencies]
-# Path only, so the published manifest drops it.
-piramid-model = { path = ".", features = ["test-support"] }
+gpu-cuda = ["piramid-hardware/gpu-cuda"]
 
 [lints]
 workspace = true

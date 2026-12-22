@@ -1,5 +1,4 @@
 //! The end-of-sequence token set a loaded model stops on.
-#![cfg(feature = "inference-candle")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

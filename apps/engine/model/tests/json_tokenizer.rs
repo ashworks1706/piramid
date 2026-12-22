@@ -1,5 +1,4 @@
 //! Loading a tokenizer.json tokenizer from a checkpoint directory.
-#![cfg(feature = "inference-candle")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

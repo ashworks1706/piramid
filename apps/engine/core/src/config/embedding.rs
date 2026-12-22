@@ -54,7 +54,7 @@ pub enum EmbeddingProvider {
     OpenAI,
     /// An Ollama server.
     Ollama,
-    /// A checkpoint run by this process; needs the inference-candle feature.
+    /// A checkpoint run by this process.
     Piramid,
 }
 

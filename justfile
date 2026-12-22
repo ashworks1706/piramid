@@ -65,18 +65,14 @@ test-gpu:
 
 # Generation on a real checkpoint: PIRAMID_TEST_MODEL names a Qwen2.5-0.5B-Instruct directory
 test-model:
-    cargo test --release -p piramid-model --features inference-candle --lib --test generation -- --ignored
+    cargo test --release -p piramid-model --lib --test generation -- --ignored
 
 # Generation on the local CUDA device as well
 test-model-gpu:
-    cargo test --release -p piramid-model --features inference-candle,gpu-cuda --test generation -- --ignored
-
-# Compile-check the inference backend
-check-inference:
-    cargo check --workspace --features inference-candle --all-targets
+    cargo test --release -p piramid-model --features gpu-cuda --test generation -- --ignored
 
 # Every feature combination CI builds
-check-features: check-gpu check-inference
+check-features: check-gpu
     cargo check --workspace --all-features --all-targets
 
 # ---------- run ----------
@@ -116,7 +112,7 @@ bench *ARGS:
 # PIRAMID_BENCH_WARMUP. The device arm needs --features gpu-cuda in ARGS.
 # End-to-end RAG benchmark: embed, search, fetch, prefill, decode per arm, results as JSON.
 bench-rag *ARGS:
-    cargo bench -p piramid-serving --features inference-candle --bench rag_e2e {{ARGS}}
+    cargo bench -p piramid-serving --bench rag_e2e {{ARGS}}
 
 # Advisories, licences, bans, sources
 audit:

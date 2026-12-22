@@ -1,5 +1,4 @@
 //! Generation through the public manager on a real checkpoint; run with just test-model.
-#![cfg(feature = "inference-candle")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,

@@ -16,8 +16,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # candle-kernels asks nvidia-smi for the compute capability unless this is set, and runners have no GPU.
-  CUDA_COMPUTE_CAP: "80"
 
 jobs:
   # Path filters decide which jobs run.
@@ -73,8 +71,6 @@ jobs:
           - name: gpu-cuda
             flags: --features gpu-cuda
             cuda: true
-          - name: inference-candle
-            flags: --features inference-candle
           - name: otel
             flags: --features otel
           - name: all

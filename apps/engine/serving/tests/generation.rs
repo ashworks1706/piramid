@@ -230,7 +230,6 @@ fn overrides_replace_only_what_they_name() {
     assert_eq!(sampling.top_k, Some(3));
 }
 
-#[cfg(feature = "inference-candle")]
 mod with_model {
     use super::*;
 

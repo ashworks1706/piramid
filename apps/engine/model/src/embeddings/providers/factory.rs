@@ -31,29 +31,10 @@ pub fn create_embedder(config: &EmbeddingConfig) -> EmbeddingResult<Arc<dyn Embe
             Arc::new(CachedEmbedder::new(OllamaEmbedder::new(config)?, capacity))
         }
         (EmbeddingProvider::Ollama, None) => Arc::new(OllamaEmbedder::new(config)?),
-        (EmbeddingProvider::Piramid, capacity) => piramid_embedder(config, capacity)?,
+        (EmbeddingProvider::Piramid, _) => {
+            return Err(EmbeddingError::ConfigError(
+                "startup.embedding.provider: piramid has no decoder backend yet".to_string(),
+            ));
+        }
     })
-}
-
-#[cfg(feature = "inference-candle")]
-fn piramid_embedder(
-    config: &EmbeddingConfig,
-    capacity: Option<NonZeroUsize>,
-) -> EmbeddingResult<Arc<dyn Embedder>> {
-    let embedder = super::piramid::PiramidEmbedder::new(config)?;
-    Ok(match capacity {
-        Some(capacity) => Arc::new(CachedEmbedder::new(embedder, capacity)),
-        None => Arc::new(embedder),
-    })
-}
-
-#[cfg(not(feature = "inference-candle"))]
-fn piramid_embedder(
-    _config: &EmbeddingConfig,
-    _capacity: Option<NonZeroUsize>,
-) -> EmbeddingResult<Arc<dyn Embedder>> {
-    Err(EmbeddingError::ConfigError(
-        "startup.embedding.provider: piramid needs a build with the inference-candle feature"
-            .to_string(),
-    ))
 }
