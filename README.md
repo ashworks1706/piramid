@@ -4,38 +4,39 @@
 
 <h1 align="center">Piramid</h1>
 
-Piramid is written in Rust and combines an LLM inference runtime with a vector database.
+Piramid is a retrieval-native LLM inference engine in Rust and CUDA with a built-in durable vector
+database.
 
-The runtime executes supported language-model checkpoints, manages generation and the KV cache,
-and serves requests over HTTP. The database stores documents, embeddings, and metadata in durable
-collections with exact or IVF vector search, range search and metadata filtering. Collections remain searchable with
-no generation model loaded.
+The runtime owns model execution, paged KV-cache management, continuous batching, and HTTP serving
+under one GPU memory budget. The database stores documents, embeddings, and metadata in durable
+collections with exact or IVF vector search, range search, and metadata filtering. Collections
+remain searchable with no generation model loaded.
 
 ## Status and direction
 
-- **Implemented:** persistent collections, exact and IVF vector search on CPU or CUDA, range search,
-  embedding providers,
-  and generation with supported Qwen2 and Qwen3 checkpoints through Candle.
-- **Systems work:** profiling, GPU memory use, KV-cache management, batching, scheduling, and
-  execution overhead, measured on stated workloads.
-- **Experimental direction:** retrieving and integrating information during generation. The
-  forward-pass hook exists, but its current implementation is a no-op; retrieval for generation
-  currently happens before prefill. See [the roadmap](docs/ROADMAP.md).
+- **Implemented:** persistent collections (WAL, mmap, checkpoints, compaction), exact and IVF vector
+  search on CPU or CUDA, range search, OpenAI and Ollama embedding providers, HTTP API (`/api` and
+  OpenAI-compatible `/v1`), and the pure-Rust inference shell (`DecoderModel` trait, paged
+  `BlockAllocator` with prefix sharing, continuous-batching `Scheduler`, `JsonTokenizer`, chat
+  templates, and sampling).
+- **In progress (`dev/custom-backend`):** replacing the removed Candle backend with a custom Rust
+  and CUDA `DecoderModel` for unmodified Qwen2 and Qwen3 checkpoints (zero-`unsafe` safetensors
+  loader, CPU reference pass, Ada `sm89`+ CUDA kernels, and GQA-fused paged attention). The
+  previous working Candle backend stays on `main` and tag `pre-candle-removal` until this branch
+  reaches full parity.
+- **Experimental direction:** non-prefix document KV reuse and overlapped retrieval during
+  generation through `RetrievalHook` (currently a no-op). See [the roadmap](docs/ROADMAP.md).
 
-Piramid runs existing compatible checkpoints. It does not require a project-specific model.
-Support for another architecture belongs in an execution backend; model training is only relevant
-to an experiment when the mechanism being tested requires it.
+Piramid targets unmodified off-the-shelf checkpoints. It does not require a project-specific model.
 
 ## Quickstart
 
 ```bash
-curl -fsSL https://piramiddb.com/install.sh | sh     # prebuilt, CPU
-cargo install piramid --locked --features inference-candle,gpu-cuda  # or build, with CUDA
-
-hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir ./models/Qwen2.5-0.5B-Instruct
+cargo install --path apps/cli --locked --features gpu-cuda   # or drop --features gpu-cuda for CPU
 ```
 
-`piramid.yaml`:
+`piramid.yaml` (collections and search; local generation returns `unavailable` on
+`dev/custom-backend` until the custom backend lands):
 
 ```yaml
 startup:
@@ -47,9 +48,6 @@ startup:
 
 runtime:
   execution: gpu
-  inference:
-    enabled: true
-    model_path: ./models/Qwen2.5-0.5B-Instruct
 ```
 
 ```bash
@@ -59,9 +57,8 @@ piramid serve --config piramid.yaml          # 127.0.0.1:6333
 curl -X POST localhost:6333/api/collections/docs/embed -H 'Content-Type: application/json' \
   -d '{"texts": ["Compaction rewrites the record store without deleted documents."]}'
 
-curl -X POST localhost:6333/api/generate -H 'Content-Type: application/json' \
-  -d '{"messages": [{"role": "user", "content": "What happens to deleted documents?"}],
-       "retrieval": {"collection": "docs", "k": 2}}'
+curl -X POST localhost:6333/api/collections/docs/search/text -H 'Content-Type: application/json' \
+  -d '{"query": "What happens to deleted documents?", "k": 2}'
 ```
 
 ## Docs
@@ -87,4 +84,3 @@ just cli         # the console, plus a units view over the repo
 ## License
 
 Proprietary. All rights reserved; see [LICENSE](LICENSE).
-
