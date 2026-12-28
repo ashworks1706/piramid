@@ -162,11 +162,15 @@ impl Collections {
                 self.rebuild_rows(&snapshot);
                 self.snapshot = Some(snapshot);
             }
+            // one lost request shouldnt make the screen empty. show the old numbers and the error
+            // next to them.
             // The last good snapshot stays on screen when a poll fails.
             Err(e) => self.error = Some(e),
         }
     }
 
+    // four lists from three requests, and all of them have the name. so go through each and put
+    // it into the row with the same name.
     /// Folds metrics, WAL stats, the collection list and readiness into one row per collection.
     fn rebuild_rows(&mut self, snapshot: &Snapshot) {
         let selected = self.current().map(|r| r.name.clone());
@@ -204,6 +208,8 @@ impl Collections {
             })
             .collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));
+        // by name and not by number. otherwise a new collection pushes everything down, and
+        // suddenly you compact the wrong one.
         // The cursor stays on the collection it was on across a refresh.
         self.selected = selected
             .and_then(|name| rows.iter().position(|r| r.name == name))
@@ -213,6 +219,7 @@ impl Collections {
     }
 
     fn on_key(&mut self, key: KeyEvent) -> Reply {
+        // a question is open -> this key is the answer. only y means yes, everything else is no.
         if let Some(pending) = self.pending.take() {
             return match key.code {
                 KeyCode::Char('y' | 'Y') => Reply::Dispatch(pending),

@@ -1,5 +1,9 @@
 //! Stop strings over streamed text: a possible prefix is held back until it resolves.
 
+// "stop when you see END". sounds easy, but the text comes in pieces: "...E", "N", "D". if we
+// send out the E right away, we can never take it back. so we hold it: could this be the start of
+// a stop word? wait. no? let it go.
+
 /// Watches streamed text for any of a set of stop strings.
 #[derive(Debug, Clone, Default)]
 pub struct StopMatcher {
@@ -32,6 +36,7 @@ impl StopMatcher {
             .stops
             .iter()
             .filter_map(|stop| self.held.find(stop.as_str()))
+            // several stop words in there -> the first one counts.
             .min();
         if let Some(position) = first_match {
             self.held.truncate(position);
@@ -59,6 +64,7 @@ impl StopMatcher {
     }
 }
 
+// text "hello EN", stop "END" -> the end "EN" is how "END" starts, so hold 2.
 /// Length of the longest suffix of text that is a proper prefix of stop, on a char boundary.
 fn longest_prefix_suffix(text: &str, stop: &str) -> usize {
     let max = stop.len().saturating_sub(1).min(text.len());

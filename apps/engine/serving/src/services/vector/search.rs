@@ -1,5 +1,8 @@
 //! Nearest-neighbour and range search over query vectors.
 
+// normal search = "give me the best 10". range search = "give me everything better than 0.8". its
+// the same thing with one more rule, so both go through run().
+
 use std::collections::HashMap;
 use std::time::Instant;
 

@@ -21,6 +21,8 @@ pub struct EmbeddingResponse {
     pub model: String,
 }
 
+// everything that embeds text looks like this. the cache and the retry are also Embedders, with
+// another Embedder inside. so they stack like lego: retry( cache( openai ) ).
 /// A provider that turns text into a vector.
 #[async_trait]
 pub trait Embedder: Send + Sync {

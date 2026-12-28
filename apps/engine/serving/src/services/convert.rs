@@ -1,5 +1,8 @@
 //! Conversions between the HTTP request/response shapes and domain types.
 
+// json from outside -> our types, and back. everything strange gets stopped here, so the code
+// further in can trust its input.
+
 use crate::services::api::{GpuMetricsResponse, HitResponse, HostMetricsResponse};
 use piramid_core::error::{Result, ServerError};
 use piramid_core::metadata::{Filter, Metadata, MetadataValue};
@@ -91,6 +94,8 @@ fn json_to_metadata_value(field: &str, value: serde_json::Value) -> Result<Metad
         serde_json::Value::Bool(b) => MetadataValue::Boolean(b),
         serde_json::Value::Null => MetadataValue::Null,
         serde_json::Value::Number(n) => {
+            // first try a whole number, then a float. 5 and 5.0 are different things for json,
+            // and as a float big ids would lose their last digits.
             if let Some(i) = n.as_i64() {
                 MetadataValue::Integer(i)
             } else if let Some(f) = n.as_f64() {

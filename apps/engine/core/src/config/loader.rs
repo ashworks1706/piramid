@@ -1,5 +1,15 @@
 //! Loading: defaults, then the file, then environment overrides, then secrets from the environment.
 
+// four layers, and the later one always wins:
+// 1. the defaults in the code
+// 2. the yaml file
+// 3. PIRAMID__... environment variables
+// 4. --port and --data-dir from the command line
+//
+// why merge raw yaml first and only then turn it into the Config struct? because like this a
+// variable is just "put this value at this place in the tree". no list of allowed variables, a
+// new setting works automatically.
+
 use std::env::{self, VarError};
 use std::fs;
 use std::path::PathBuf;
@@ -60,6 +70,8 @@ pub fn load_from(source: &ConfigSource) -> Result<Config, ConfigError> {
     if let Some(dir) = &source.data_dir {
         config.startup.data_dir = dir.clone();
     }
+    // keys only come from the environment. a config file gets copied, committed, posted in a
+    // chat. a key inside would travel with it.
     config.startup.http.auth.api_key = server_api_key()?;
     if let Some(embedding) = config
         .startup
@@ -102,6 +114,8 @@ fn load_file(path: Option<PathBuf>) -> Result<Value, ConfigError> {
     })
 }
 
+// PIRAMID__RUNTIME__WAL__ENABLED=false -> runtime.wal.enabled = false. two underscores between
+// the levels, because the names have single ones inside already (max_log_size).
 /// Merge every PIRAMID__ variable into the document at the path its name spells out.
 fn apply_env_overrides(document: &mut Value) -> Result<(), ConfigError> {
     let mut overrides: Vec<(String, String)> = Vec::new();

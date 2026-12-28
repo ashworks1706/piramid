@@ -1,5 +1,16 @@
 //! The retrieval seam: the trait a forward-pass driver calls into.
 
+// this is the interesting experiment of piramid, so lets go slow.
+//
+// normal rag: search first, paste the text in the prompt, then generate. so the model gets one
+// chance to look something up, before it even started thinking.
+// the idea here: let it look things up while its generating. like an open book exam, you can go
+// back to the book in the middle of a sentence.
+//
+// this file is only the socket for it. when can a search start, and what can it touch? how the
+// result gets mixed into the model is up to whoever writes the plug. right now the only plug is
+// the one that does nothing.
+
 use piramid_core::error::Result;
 use piramid_hardware::gpu::{DeviceBuffer, Stream};
 
@@ -20,6 +31,9 @@ pub enum RetrievalPoint {
     },
 }
 
+// hidden state = what the model is "thinking" for a token, one long row of numbers. on the gpu we
+// hand out the gpu memory directly. copying it to the cpu and back for every lookup would eat
+// everything we win.
 /// Where the hidden state for the current position lives.
 #[derive(Debug)]
 pub enum HiddenState<'a> {
@@ -61,6 +75,10 @@ pub trait PendingRetrieval: Send {
     fn join(self: Box<Self>, ctx: &mut ForwardContext<'_>) -> Result<()>;
 }
 
+// why launch and join, and not one function? because a search takes time, and the gpu could do
+// something useful meanwhile. launch = put the pizza in the oven, join = take it out when you
+// need it. one function would mean standing in front of the oven.
+// today we still join right after launch, so nothing overlaps yet. but the shape is ready for it.
 /// A retrieval strategy that participates in the forward pass.
 pub trait RetrievalHook: Send + Sync {
     /// Name for logs and configuration.
@@ -73,6 +91,7 @@ pub trait RetrievalHook: Send + Sync {
     fn launch(&self, request: &RetrievalRequest<'_>) -> Result<Box<dyn PendingRetrieval>>;
 }
 
+// also needed for honest measuring: run the same model with "nothing" plugged in and compare.
 /// A hook that never fires; the default and the control arm for fusion benchmarks.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoopRetrievalHook;

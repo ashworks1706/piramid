@@ -27,6 +27,7 @@ export function InstallTabs() {
   const copy = async () => {
     await navigator.clipboard.writeText(active.command);
     setCopied(true);
+    // say "copied" for a moment and then go back, so you can see that a second click worked too.
     window.setTimeout(() => setCopied(false), 1500);
   };
 

@@ -17,6 +17,8 @@ raw = [f.split("\n") for f in re.findall(r'r#"(.*?)"#', src.read_text(), re.S)]
 height = max(len(f) for f in raw)
 frames = [f + [""] * (height - len(f)) for f in raw]
 
+# in every frame, not in each one alone. otherwise every frame gets another size and the logo
+# jumps.
 # Rows and columns that are blank in every frame can go.
 def row_used(i):
     return any(i < len(f) and f[i].strip() for f in frames)

@@ -1,6 +1,13 @@
 //! Query execution: scores the query against every stored vector, or against the rows of the
 //! partitions nearest it, and keeps the best k that match.
 
+// one search:
+// 1. score the query against the rows (all of them, or only the nearest partitions)
+// 2. keep the k best on the way, never sort everything
+// 3. only for these k, read the document from the file
+//
+// so for k = 5 in a million documents its a million small multiplications but only 5 reads.
+
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -80,6 +87,10 @@ pub fn search(
     let trained = target
         .partitions
         .filter(|partitions| partitions.nlist().is_some());
+    // three ways, from the best to the worst case:
+    // trained partitions -> only the rows of the nearest ones
+    // no partitions but one block -> score everything in a single call
+    // no block at all -> collect the rows in pieces of 1024 and score piece by piece
     match (trained, target.vectors.as_slab()) {
         (Some(partitions), Some(slab)) => {
             let nprobe = params.nprobe.unwrap_or(partitions.config().nprobe);
@@ -103,6 +114,9 @@ pub fn search(
             let mut ids: Vec<Uuid> = Vec::with_capacity(rows);
             let mut block = vec![0.0; rows * dim];
             let mut out = vec![0.0; rows];
+            // here the filter comes first, because collecting a row costs a copy. above its the
+            // other way around: scoring is almost free there, so score all and filter only the
+            // good ones.
             let mut matching = target
                 .vectors
                 .iter()
@@ -221,6 +235,9 @@ fn matches(metadata: &HashMap<Uuid, Metadata>, filter: Option<&Filter>, id: &Uui
     }
 }
 
+// its upside down on purpose. a BinaryHeap always gives you the biggest one, but we want to have
+// the worst one on top. so we say: worse = bigger. the id is only for ties, so the same search
+// always gives the same order.
 /// A scored id. Ordered so the greater candidate is the worse one: lower score, then higher id.
 #[derive(Clone, Copy)]
 struct Candidate {
@@ -251,6 +268,8 @@ impl PartialEq for Candidate {
 
 impl Eq for Candidate {}
 
+// like a high score list with 10 places. a new score only has to beat number 10. if it does,
+// number 10 is out. so we never have more than k things in memory.
 /// The best k matching candidates offered so far, with the worst of them on top of the heap.
 struct TopK<'a> {
     k: usize,
@@ -278,6 +297,8 @@ impl<'a> TopK<'a> {
         }
     }
 
+    // first the cheap question (is the score good enough?), then the filter. most rows are
+    // already out after the first one.
     /// Whether a candidate would enter the current top k, before the filter is consulted.
     fn improves(&self, candidate: &Candidate) -> bool {
         if candidate.score.is_nan()

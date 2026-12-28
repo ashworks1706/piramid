@@ -1,5 +1,9 @@
 //! Faulting pages in before first use, whichever way the bytes are read.
 
+// the first read of a file is slow, because it comes from the disk. so read everything once at
+// the start and throw it away. now the os has it in memory, and the first real query is not the
+// unlucky one.
+
 use memmap2::MmapMut;
 use piramid_core::error::Result;
 use std::fs;
@@ -33,6 +37,8 @@ pub(crate) fn warm_mmap(mmap: &MmapMut) {
     const PAGE: usize = 4096;
     let mut offset: usize = 0;
     while offset < len {
+        // one byte per page is enough, the os always loads the whole 4 KB page. and black_box is
+        // there so the compiler doesnt say "you never use this" and removes the read.
         let byte = mmap[offset];
         std::hint::black_box(byte);
         offset = offset.saturating_add(PAGE);

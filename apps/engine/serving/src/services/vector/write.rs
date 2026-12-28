@@ -18,6 +18,10 @@ use piramid_core::Document;
 
 use super::MAX_BATCH_SIZE;
 
+// the request has three lists next to each other: vectors, texts, metadata. number 3 of one
+// belongs to number 3 of the others. if the lengths dont match, we would glue the wrong text to a
+// vector and nobody would notice.
+// all of this runs before we take the lock.
 /// Turn a request into documents, rejecting any length disagreement between its lists.
 fn build_entries(req: InsertRequest) -> Result<Vec<Document>> {
     let InsertRequest {
@@ -221,6 +225,8 @@ pub fn upsert_vector(
     } else {
         Uuid::new_v4()
     };
+    // only to tell the caller if it was new or replaced. still under the same lock, so nobody can
+    // sneak in between.
     let exists = collection_guard.get(&id)?.is_some();
     let mut entry = Document::with_metadata(req.vector, req.text, json_to_metadata(req.metadata)?);
     entry.id = id;

@@ -1,5 +1,9 @@
 //! The event loop: terminal setup, the tasks that feed it, and the draw cycle.
 
+// the loop: wait for something to happen, change the state, draw. everything that takes time
+// (http, keyboard, timer) runs on the side and sends its result in as an event. so the screen
+// never freezes.
+
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
@@ -45,6 +49,8 @@ pub fn run(config: &Config, profile: Profile, root: PathBuf) -> std::io::Result<
         tokio::spawn(ticker(tx.clone()));
         let mut input = tokio::spawn(keys(tx.clone()));
 
+        // raw mode means the terminal does nothing by itself anymore, not even new lines. crash
+        // without this and your shell is a mess.
         // The terminal is restored before a panic message is printed.
         let original_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -78,6 +84,8 @@ async fn drive(
     terminal.draw(|frame| ui::draw(frame, app))?;
     while let Some(event) = rx.recv().await {
         app.handle(event);
+        // cargo prints hundreds of lines per second. drawing after each one would be too slow, so
+        // take them all and draw once.
         // Everything else already queued is drained into one redraw.
         while let Ok(more) = rx.try_recv() {
             app.handle(more);
@@ -148,6 +156,8 @@ async fn hand_over(
     input: &mut JoinHandle<()>,
     tx: &UnboundedSender<Event>,
 ) -> std::io::Result<ExitStatus> {
+    // htop needs the keyboard now. if we keep reading too, every second key would land with us
+    // and not with htop.
     input.abort();
     let _ = (&mut *input).await;
     ratatui::restore();
@@ -192,6 +202,7 @@ async fn keys(tx: UnboundedSender<Event>) {
     }
 }
 
+// fire and forget. the answer comes back later as an event.
 /// Starts a collections refresh.
 fn refresh(app: &mut App, tx: &UnboundedSender<Event>) {
     app.collections.refreshing = true;

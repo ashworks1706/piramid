@@ -1,9 +1,19 @@
 //! Compressed vector representations.
 
+// the idea: a f32 takes 4 bytes. do we really need that much detail? take the smallest and the
+// biggest number of the vector, cut the space between them in 254 steps, and save only which step
+// it was. thats 1 byte -> 4x smaller, and a little bit wrong.
+//
+// example: min = -1, max = 1, value 0.5 -> 75% of the way -> step 64 (from -127 to 127) -> back:
+// 0.5039
+
 use serde::{Deserialize, Serialize};
 
 use crate::compute::error::{ComputeError, ComputeResult};
 
+// one min/max for everything has a weak spot: one huge number stretches the range, and all the
+// small ones land on the same few steps. so the second way cuts the vector in blocks and every
+// block gets its own min/max.
 /// Which encoding a stored vector uses.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum QuantizationKind {
@@ -38,6 +48,8 @@ impl ScalarQuantizedVector {
         let min = vector.iter().fold(f32::INFINITY, |a, &b| a.min(b));
         let max = vector.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
 
+        // all numbers are the same, so the range is 0 and we would divide by it. just remember
+        // the one value.
         if (max - min).abs() < f32::EPSILON {
             let values = vec![0i8; vector.len()];
             return ScalarQuantizedVector { values, min, max };
@@ -115,6 +127,8 @@ impl ProductQuantizedVector {
                 "pq subquantizers {subquantizers} must be between 1 and the dimension {dim}"
             )));
         }
+        // rounded up, so with 10 numbers and 4 blocks its 3 + 3 + 3 + 1. the last one can be
+        // shorter, and sometimes there is nothing left for it at all, thats the break below.
         let block_len = dim.div_ceil(subquantizers);
 
         let mut codes = Vec::with_capacity(dim);

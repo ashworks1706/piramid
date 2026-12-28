@@ -63,6 +63,8 @@ pub async fn embed_text(
     let mut metadata = metadata.into_iter();
     let mut embeddings = Vec::with_capacity(texts.len());
     let mut entries = Vec::with_capacity(texts.len());
+    // if just one answer comes without a token count, the whole sum is None. "unknown" is better
+    // than a number thats too small and looks real.
     let mut total_tokens: Option<u32> = Some(0);
     let start = Instant::now();
     for text in texts {
@@ -79,6 +81,8 @@ pub async fn embed_text(
     }
 
     let lock_start = Instant::now();
+    // the lock comes after all the embedding, not before. embedding can take seconds, and nobody
+    // could search that long.
     let mut collection_guard = collection_handle.write();
     record_lock_write(
         state.collection_manager.tracker(&collection).as_deref(),
@@ -100,6 +104,8 @@ pub async fn embed_text(
     })
 }
 
+// the query has to go through the same model as the documents. two models speak two different
+// languages, comparing their numbers says nothing.
 /// Embed a query string, then search with the resulting vector.
 #[tracing::instrument(
     name = "search_by_text",

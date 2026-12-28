@@ -1,5 +1,11 @@
 //! Diagnostic bundle generation: build, configuration and on-disk state of a serve deployment.
 
+// "it doesnt work" -> "send me the output of this command". one file with everything you would
+// ask for anyway.
+//
+// it doesnt open any collection, only looks from outside. so you can run it next to a broken
+// server without making things worse.
+
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -10,6 +16,7 @@ use crate::config::{Config, EmbeddingProvider, HardwareConfig, InferenceConfig};
 use crate::error::{PiramidError, StorageError};
 use crate::storage::SidecarManager;
 
+// better hide one too many than one too few. somebody will paste this file in a public issue.
 /// Substrings matched case-insensitively against env var names to redact their values.
 const SECRET_MARKERS: &[&str] = &[
     "KEY",
@@ -378,6 +385,8 @@ fn environment(out: &mut String) {
         .filter(|(name, _)| REPORTED_PREFIXES.iter().any(|p| name.starts_with(p)))
         .map(|(name, value)| {
             let value = if is_secret(&name) {
+                // the length helps: "0 chars" or "3 chars" already tells you the key was not set
+                // right, without showing it.
                 format!("<redacted, {} chars>", value.len())
             } else {
                 value
@@ -445,6 +454,7 @@ fn collection(out: &mut String, data_dir: &str, name: &str) {
         Ok(None) => {
             let _ = writeln!(out, "manifest        missing");
         }
+        // an old version is not a broken file, so say it by name. then you know what to do.
         Err(PiramidError::Storage(StorageError::LegacyManifest { .. })) => {
             let _ = writeln!(
                 out,

@@ -1,5 +1,8 @@
 //! Use cases behind the HTTP handlers, and the API shapes they take and return.
 
+// what the server can do, without any http in it. a handler unpacks the request, calls one
+// function in here and packs the answer.
+
 pub mod admin;
 pub mod api;
 pub mod collection;

@@ -23,6 +23,8 @@ const DIMS: [usize; 4] = [384, 768, 1536, 3072];
 /// Candidate counts spanning a small collection up to a mid-sized one.
 const ROWS: [usize; 3] = [128, 1024, 8192];
 
+// random looking but always the same numbers. otherwise two runs would measure two different
+// things.
 /// Deterministic filler from a fixed LCG.
 fn vectors(count: usize, dim: usize) -> Vec<f32> {
     let mut state = 0x2545_F491_4F6C_DD1Du64;
@@ -78,6 +80,9 @@ fn pairwise(c: &mut Criterion) {
 
         for (name, kernels) in available() {
             group.bench_with_input(BenchmarkId::new(name, dim), &dim, |bencher, _| {
+                // black_box = "dear compiler, you dont know what this is". without it the
+                // compiler sees that nobody uses the result, removes the whole work, and we would
+                // measure a super fast nothing.
                 bencher.iter(|| kernels.cosine(black_box(&a), black_box(&b)));
             });
         }
@@ -110,6 +115,8 @@ fn batch(c: &mut Criterion) {
     group.finish();
 }
 
+// in the batch test above the gpu gets all the vectors sent over every time. here they are
+// already there. the difference between the two is the price of the copying.
 /// One query against a candidate slab uploaded once, scores left on the device.
 #[cfg(feature = "gpu-cuda")]
 fn batch_resident(c: &mut Criterion) {

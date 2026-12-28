@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{CollectionConfig, ConsoleConfig, DeviceSelection, RuntimeConfig, StartupConfig};
 
+// why split by "when" and not by topic? because the question you really have is "do i need to
+// restart for this?". startup = yes, runtime = no.
 /// The whole of config.yaml: startup settings, runtime settings, and console settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -18,6 +20,8 @@ pub struct Config {
 }
 
 impl Config {
+    // every block checks itself, but here are the ones that need two blocks to see it. like:
+    // search on the gpu, but nobody opens a gpu.
     /// Validates every block and checks the GPU profile and execution mode agree.
     pub fn validate(&self) -> Result<(), String> {
         if let Some(Ok(DeviceSelection::Cuda(ordinal))) = self

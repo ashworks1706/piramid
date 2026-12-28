@@ -53,6 +53,8 @@ impl CandleRuntime {
         self.ordinal
     }
 
+    // the gpu works like a to do list. you add things and it says "ok" right away, but its not
+    // done yet. this waits until the list is empty.
     /// Block until queued device work completes.
     pub fn synchronize(&self) -> Result<(), InferenceError> {
         self.device.synchronize().map_err(runtime)

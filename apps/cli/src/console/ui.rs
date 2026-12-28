@@ -1,5 +1,12 @@
 //! Draws the console: status bar, unit list, log pane, command line, help.
 
+// ratatui draws like a game: we dont change single parts of the screen, we say every time how the
+// whole thing should look. it compares with the last frame and only sends the difference to the
+// terminal.
+//
+// nothing in here changes what the app does, it only looks at the state (one small exception: the
+// height of the log pane, see logs()).
+
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::{self, Marker};
@@ -653,6 +660,9 @@ pub fn kv_cells(used: u64, cached: u64, total: u64, width: usize) -> [usize; 3] 
     }
 }
 
+// rounding is mean here. three parts of 33.3% in a bar of 10 cells: round each one -> 3 + 3 + 3 =
+// 9, one cell is missing. so round the running sum: 3, 7, 10 -> the parts are 3, 4, 3 and it
+// always adds up.
 /// Cells of a bar width wide given to each part out of total, then the cells left free.
 pub fn stacked_cells(parts: &[u64], total: u64, width: usize) -> Vec<usize> {
     let mut cells = Vec::with_capacity(parts.len() + 1);
@@ -662,6 +672,7 @@ pub fn stacked_cells(parts: &[u64], total: u64, width: usize) -> Vec<usize> {
         return cells;
     }
     let edge = |amount: u64| -> usize {
+        // these are bytes, so big numbers times the width. u128 so it can never overflow.
         let share = u128::from(amount.min(total)) * width as u128;
         let rounded = (share + u128::from(total) / 2) / u128::from(total);
         usize::try_from(rounded).unwrap_or(width).min(width)
@@ -794,6 +805,8 @@ fn chart<'a, const N: usize>(
                     .graph_type(GraphType::Line)
                     .style(Style::default().fg(color))
                     .data(run);
+                // one reading can be several lines (cut where data was missing), but it should
+                // only show up once in the legend.
                 if index == 0 {
                     dataset.name(name)
                 } else {
@@ -1041,6 +1054,8 @@ fn sidebar(frame: &mut Frame, app: &App, area: Rect) {
 fn logs(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Logs;
     let rows = usize::from(area.height.saturating_sub(2)).max(1);
+    // only here do we know how high the pane really is. the keys need it later to scroll half a
+    // page.
     app.log_rows = rows;
     let search = app.search.to_lowercase();
     let hit = app.search_hit;
@@ -1067,6 +1082,8 @@ fn logs(frame: &mut Frame, app: &mut App, area: Rect) {
         .logs
         .lines()
         .enumerate()
+        // only build the lines you can see. the buffer has thousands, and we draw many times per
+        // second.
         .skip(top)
         .take(rows)
         .map(|(index, line)| {

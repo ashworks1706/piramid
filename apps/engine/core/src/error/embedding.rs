@@ -47,6 +47,8 @@ pub enum EmbeddingError {
 }
 
 impl EmbeddingError {
+    // rate limit or timeout -> wait and try again, that can work. wrong api key -> it will be
+    // wrong the next 3 times too.
     /// Whether retrying the same request can succeed.
     pub fn is_recoverable(&self) -> bool {
         match self {

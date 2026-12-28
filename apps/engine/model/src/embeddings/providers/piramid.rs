@@ -1,5 +1,9 @@
 //! The in-process provider: a Qwen3 embedding checkpoint run on this process's model runtime.
 
+// a generation model and an embedding model are almost the same thing. both read the text layer
+// by layer. only the end is different: one guesses the next word, the other says "ok, here is
+// what i understood", and thats the vector. so we can use the same runtime.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -55,6 +59,8 @@ impl PiramidEmbedder {
     }
 }
 
+// we take the hidden state of the last token. its the only one that has seen the whole text,
+// because every token can only look back.
 /// Run one text through the model and return its pooled, normalised embedding.
 pub fn embed_tokens(model: &mut QwenModel, tokens: Vec<u32>) -> Result<Vec<f32>, InferenceError> {
     let count = u32::try_from(tokens.len()).map_err(|_| {
@@ -129,6 +135,8 @@ impl Embedder for PiramidEmbedder {
         let count = token_count(tokens.len(), self.max_tokens)?;
         let model = Arc::clone(&self.model);
         let embedding =
+            // this is heavy math and not waiting. on a normal async thread it would block all the
+            // other requests, so it goes to an extra thread.
             tokio::task::spawn_blocking(move || embed_tokens(&mut model.lock(), tokens))
                 .await
                 .map_err(|e| EmbeddingError::ProviderUnavailable(e.to_string()))?

@@ -1,5 +1,16 @@
 //! The engine thread: plans steps, runs the driver, samples, streams tokens, finishes sequences.
 
+// one thread owns the model, and everybody else sends it letters. why? there is only one gpu and
+// one cache. with many threads we would need locks everywhere, and like this there is simply
+// nobody to fight with.
+//
+// one round of the loop:
+// 1. new letters? take them in
+// 2. ask the scheduler who is on the bus
+// 3. run the model once
+// 4. pick a token for everyone who is ready, send it out
+// 5. again
+
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -77,6 +88,8 @@ pub fn run<M: DecoderModel>(
 ) {
     let mut next_id = 1u64;
     loop {
+        // nothing to do -> sleep until a letter comes. something to do -> only look quickly in
+        // the mailbox and keep driving.
         let command = if scheduler.is_idle() {
             match commands.blocking_recv() {
                 Some(command) => Some(command),
@@ -111,6 +124,8 @@ pub fn run<M: DecoderModel>(
                 }
                 Command::Shutdown => break,
             }
+            // first empty the whole mailbox, then drive. so 5 requests that came at the same moment
+            // go in the same step.
             continue;
         }
 
@@ -123,6 +138,7 @@ pub fn run<M: DecoderModel>(
                 ),
             );
         }
+        // user closed the tab? then nobody reads the text, so stop writing it.
         cancel_abandoned(&mut scheduler);
 
         let mut step = scheduler.plan();
@@ -135,11 +151,15 @@ pub fn run<M: DecoderModel>(
             tracing::error!(target: "piramid::inference", %error, id = sequence.id, "planning a sequence failed");
             fail(&context, sequence, error);
         }
+        // an empty step can mean two things. here: some failed, so just try again, there is room
+        // now.
         if step.is_empty() && any_failed {
             publish_gauges(&scheduler, &context);
             continue;
         }
         if step.is_empty() {
+            // and here: nobody failed but nobody fits either. if we just continue, this loop
+            // spins forever and does nothing. so give up on the first one.
             if let Some(sequence) = scheduler.ids().first().and_then(|&id| scheduler.remove(id)) {
                 fail(
                     &context,
@@ -164,6 +184,8 @@ pub fn run<M: DecoderModel>(
             Ok(logits) => logits,
             Err(error) => {
                 tracing::error!(target: "piramid::inference", %error, "forward step failed");
+                // they were all in the same step, so we dont know whose fault it was. all of them
+                // fail, but the engine keeps running for the next ones.
                 for entry in &step.entries {
                     if let Some(sequence) = scheduler.remove(entry.id) {
                         fail(&context, sequence, error.clone());
@@ -176,6 +198,8 @@ pub fn run<M: DecoderModel>(
         let decode_tokens = step
             .entries
             .iter()
+            // one token and not the first time -> its writing. everything else was reading a
+            // prompt.
             .filter(|e| e.tokens == 1 && !e.first_step)
             .count() as u64;
         let prefill_tokens = step.batch.tokens() as u64 - decode_tokens;
@@ -240,6 +264,8 @@ pub fn step_progress<'s>(
         .collect()
 }
 
+// sampler first, because it checks the settings. bad temperature -> say no before it takes a
+// place in the queue.
 fn admit(
     scheduler: &mut Scheduler<Caller>,
     context: &WorkerContext,
@@ -275,6 +301,8 @@ fn admit(
     }
 }
 
+// three ways to end: the model says "im done" (eos), a stop word shows up, or the limit is
+// reached.
 /// Sample the next token of a sequence and stream it. Returns a finish reason when it ends.
 fn sample_one(
     scheduler: &mut Scheduler<Caller>,
@@ -303,6 +331,8 @@ fn sample_one(
     }
     sequence.tokens.push(token);
 
+    // the eos token itself is never shown. but maybe we were still holding back some text for a
+    // stop word that never came, so let that out now.
     if context.eos_token_ids.contains(&token) {
         let text = sequence.payload.stops.flush();
         if !text.is_empty() {

@@ -15,6 +15,8 @@ use piramid_core::stats::LatencyTracker;
 /// A shared, lockable reference to an open collection.
 pub type CollectionHandle = Arc<RwLock<Collection>>;
 
+// opening is expensive (read all vectors), so open once and keep it. everybody gets the same
+// handle with a RwLock: many can search at the same time, but a write is alone.
 /// Open collections by name, each with its latency tracker, under one data directory.
 pub struct CollectionManager {
     collections: DashMap<String, CollectionHandle>,
@@ -159,6 +161,8 @@ pub fn record_path(data_dir: &str, name: &str) -> String {
     format!("{data_dir}/{name}.db")
 }
 
+// docs.db is a collection, docs.db.wal.db is not, and both end with .db. so check the long
+// endings first.
 /// The collection a data file belongs to, or None if it is a sidecar or unrelated.
 fn collection_name_of(file_name: &str) -> Option<String> {
     if SidecarManager::SUFFIXES

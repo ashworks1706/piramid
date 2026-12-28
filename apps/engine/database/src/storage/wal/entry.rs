@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 use piramid_core::metadata::MetadataValue;
 
+// the entry has everything inside (vector, text, metadata), not just "document 5 changed". after
+// a crash the data file might not have it, so this line has to be enough to do it again.
 /// One logged operation, replayed in sequence order when a collection opens.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum WalEntry {

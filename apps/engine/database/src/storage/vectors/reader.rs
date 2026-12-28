@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
+// live is there because of the holes: a deleted row still sits in the buffer. we score it anyway
+// (cheaper than cutting it out) and throw the score away.
 /// Every vector as one contiguous row-major buffer, with the id and liveness of each row.
 pub struct VectorSlab<'a> {
     /// Row-major floats, rows() * dim long.
@@ -23,6 +25,8 @@ impl VectorSlab<'_> {
     }
 }
 
+// search doesnt want to know where the vectors live. it only asks this trait. so later they could
+// be somewhere else, for example on the gpu, and search stays the same.
 /// Read-only access to the vectors of a collection.
 pub trait VectorReader: Sync {
     /// Vector for an id, if present.
@@ -44,6 +48,8 @@ pub trait VectorReader: Sync {
         self.iter().next().map(|(_, vector)| vector.len())
     }
 
+    // None and not a hidden copy. copying all vectors for one query is expensive, and if we did
+    // it quietly nobody would find out why its slow.
     /// The whole vector set as one contiguous row-major buffer, if stored that way; None otherwise.
     fn as_slab(&self) -> Option<VectorSlab<'_>> {
         None

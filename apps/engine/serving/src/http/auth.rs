@@ -45,6 +45,9 @@ pub fn bearer_token(value: &str) -> Option<&str> {
         .then_some(token.trim())
 }
 
+// why not just ==? because == stops at the first wrong letter. so "a..." being a tiny bit slower
+// than "b..." tells an attacker that a is right, and then they guess the next letter. ct_eq
+// always looks at all of them.
 /// Compares the presented token with the key in constant time for tokens of equal length.
 pub fn key_matches(key: &ApiKey, presented: &str) -> bool {
     key.expose().as_bytes().ct_eq(presented.as_bytes()).into()

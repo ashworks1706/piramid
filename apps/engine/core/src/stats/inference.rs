@@ -3,6 +3,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+// we only save sums and counts, and the average is calculated when somebody asks. so recording is
+// one tiny atomic add and never a lock, because this runs for every token.
 /// Running totals and gauges of the inference engine, shared across threads.
 #[derive(Debug, Default)]
 pub struct InferenceMetrics {
@@ -121,6 +123,8 @@ impl InferenceMetrics {
             .fetch_add(saturating_nanos(elapsed), Ordering::Relaxed);
     }
 
+    // prefill and decode tokens can be in the same step, and we only have one time for both. so
+    // split it by how many tokens each had. not perfectly true, but close enough to see a trend.
     /// Record one forward step: prefill and decode token counts, time split between them by count.
     pub fn record_step(
         &self,

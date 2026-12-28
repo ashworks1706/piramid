@@ -1,5 +1,8 @@
 //! The piramid binary: subcommand parsing, server startup, and the developer console.
 
+// one binary, two faces: "piramid serve" is the server, and only "piramid" opens the console in
+// the terminal.
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::thread;
@@ -77,6 +80,8 @@ fn main() {
             port,
             data_dir,
         }) => {
+            // only the logo. it takes under a second and is skipped when nobody is watching (see
+            // animate).
             animate();
             let source = config_source(config, port, data_dir);
             let config =
@@ -84,6 +89,8 @@ fn main() {
             run_or_exit(|| start_server_inline(config, source), "piramid serve");
         }
         // No subcommand opens the console.
+        // no subcommand. are we inside the repo? then you are working on piramid itself, so show
+        // the build and test stuff too. otherwise only the views for watching a server.
         None => {
             let config = piramid::config::loader::load().unwrap_or_else(exit_on_config_error);
             let cwd = match std::env::current_dir() {
@@ -146,6 +153,9 @@ fn support_bundle(
     Ok(())
 }
 
+// the order is on purpose: logs first, so we see everything after it. then the threads, the
+// embedder, the gpu, the model, and the port at the very end. so when the port is open the server
+// can really answer, and not "wait, still loading".
 fn start_server_inline(
     config: piramid::config::Config,
     source: piramid::config::loader::ConfigSource,
@@ -176,6 +186,7 @@ fn start_server_inline(
         };
         let gpu = if config.startup.hardware.gpu_enabled() {
             let hardware = config.startup.hardware;
+            // opening the gpu waits a lot, so do it on a thread that is made for waiting.
             let manager = tokio::task::spawn_blocking(move || open_gpu(&hardware))
                 .await
                 .map_err(std::io::Error::other)??;
@@ -192,6 +203,7 @@ fn start_server_inline(
                     &inference_config,
                     &hardware,
                     device.as_deref(),
+                    // the place where a real fusion hook would be plugged in one day.
                     std::sync::Arc::new(piramid::fusion::NoopRetrievalHook),
                 )
             })
@@ -267,6 +279,8 @@ fn install_gpu(_manager: &piramid::gpu::GpuManager, _block_size: u32) -> std::io
     ))
 }
 
+// SIGINT = you pressed ctrl+c. SIGTERM = somebody else (docker, systemd) says "please stop". both
+// should end the same clean way.
 /// A future that completes on the first SIGINT or SIGTERM.
 #[cfg(unix)]
 fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
@@ -305,6 +319,7 @@ fn animate() {
     if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         return;
     }
+    // secret words for the terminal: clear everything, go to the top left, hide the cursor.
     print!("\x1b[2J\x1b[H\x1b[?25l");
     let _ = std::io::stdout().flush();
 

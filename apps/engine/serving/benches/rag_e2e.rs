@@ -1,5 +1,12 @@
 //! End-to-end RAG benchmark: embed, search, prefill and decode per question, set by env vars.
 
+// the question behind all of this: where does the time go when you do rag? so we ask the same
+// questions in different setups (the "arms") and measure every step alone: embed, search, first
+// token, writing.
+//
+// same model, same questions, temperature 0. only the way we find the passages is different, so a
+// difference in the numbers has to come from there.
+
 #[path = "rag_e2e/dataset.rs"]
 mod dataset;
 #[path = "rag_e2e/plan.rs"]
@@ -202,6 +209,7 @@ async fn run(plan: &Plan) -> Result<Results, Failure> {
     .context("load the model")?;
     let info = manager.info();
     let sampling = SamplingConfig {
+        // no dice, otherwise one arm could just be lucky.
         temperature: 0.0,
         max_new_tokens: plan.max_new_tokens,
         ..SamplingConfig::default()
@@ -220,6 +228,8 @@ async fn run(plan: &Plan) -> Result<Results, Failure> {
             }
             Arm::BeforePrefillHttp => Some(http_source(plan, &passages).await?),
         };
+        // the first runs are always slow because everything is cold. so do them, but dont write
+        // them down.
         for question in questions.iter().take(plan.warmup) {
             answer(
                 plan,

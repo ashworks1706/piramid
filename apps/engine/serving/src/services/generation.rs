@@ -1,5 +1,12 @@
 //! Generation use cases: building the prompt, retrieving passages, and queuing the run.
 
+// rag in its simple form:
+// 1. turn the question into a vector
+// 2. find the passages that are close to it
+// 3. paste them in front of the prompt
+// 4. let the model write
+// the model never sees a vector here, it just reads text, like you would.
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -119,6 +126,8 @@ pub async fn start_chat(
     let manager = manager(state)?;
     let model_id = manager.info().name;
     if request.model != model_id {
+        // we could just answer with the model we have. but then somebody asks for a big model,
+        // gets a small one, and thinks the big one is bad.
         return Err(ServerError::NotFound(format!(
             "model {} is not loaded; this server serves {model_id}",
             request.model
@@ -173,6 +182,8 @@ pub async fn start_chat(
     Ok((model_id, generation))
 }
 
+// same idea: say no instead of ignoring it quietly. n = 1 or a penalty of 0 is ok, because thats
+// what we do anyway.
 /// Error for a chat completion field set to a value this server does not serve.
 pub fn refuse_unsupported(request: &ChatCompletionRequest) -> Result<()> {
     let unsupported =
@@ -258,6 +269,8 @@ fn to_chat(message: MessageDto) -> ChatMessage {
     }
 }
 
+// the last question is what the user wants to know now. searching with the whole chat would mix
+// all the old topics in.
 /// The query retrieval embeds for a conversation: the given query, or the last user message.
 pub fn chat_retrieval_query<'a>(
     retrieval: &'a RetrievalDto,
@@ -288,6 +301,9 @@ pub fn passages_block(passages: &[PassageDto]) -> String {
     block
 }
 
+// why the system message? its the "rules and background" place, so the model doesnt think the
+// user wrote these passages. and if there is one already we add to it, because some
+// templates only allow one, at the very start.
 /// Put passages in the system message, creating one at the front when there is none.
 pub fn insert_passages(messages: &mut Vec<ChatMessage>, passages: &[PassageDto]) {
     let mut block = format!(

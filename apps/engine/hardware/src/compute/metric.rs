@@ -6,6 +6,10 @@ use crate::compute::error::{ComputeError, ComputeResult};
 use crate::compute::kernels::DistanceKernels;
 use crate::compute::pairwise::{cosine_similarity, dot_product, euclidean_distance};
 
+// three rulers for the same thing:
+// cosine -> do they point in the same direction? length doesnt matter
+// euclidean -> how far apart are the two points?
+// dot -> direction and length together
 /// How similarity between two vectors is measured; [Metric::calculate] scores closer as higher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,6 +34,10 @@ impl Metric {
     ) -> ComputeResult<f32> {
         Ok(match self {
             Metric::Cosine => cosine_similarity(a, b, kernels)?,
+            // small problem: for cosine and dot, bigger is better. for a distance, smaller is
+            // better. if we leave it like that, every sort in the code needs an if. so flip it
+            // here once: distance 0 -> 1.0, distance 1 -> 0.5, very far -> almost 0. now bigger
+            // is always better.
             Metric::Euclidean => 1.0 / (1.0 + euclidean_distance(a, b, kernels)?),
             Metric::DotProduct => dot_product(a, b, kernels)?,
         })

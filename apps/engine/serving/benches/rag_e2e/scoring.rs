@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+// "The Eiffel Tower." and "eiffel tower" is the same answer. without this we would measure how
+// somebody writes and not what they know.
 /// Lowercase, drop punctuation and the articles a, an and the, and collapse whitespace.
 pub fn normalize_answer(text: &str) -> String {
     let lowered: String = text
@@ -18,6 +20,8 @@ pub fn normalize_answer(text: &str) -> String {
 
 /// Whether any normalized answer appears as a whole word sequence in the normalized output.
 pub fn exact_match(output: &str, answers: &[String]) -> bool {
+    // spaces around it, so we only find whole words. otherwise the answer "art" would be found in
+    // "party".
     let output = format!(" {} ", normalize_answer(output));
     answers.iter().any(|answer| {
         let answer = normalize_answer(answer);
@@ -44,6 +48,8 @@ pub fn decode_tokens_per_second(
     total: Duration,
 ) -> Option<f64> {
     let first = time_to_first_token?;
+    // minus 1, because the clock starts when the first token is already there. so its not part of
+    // the race.
     let decoded = completion_tokens.checked_sub(1).filter(|n| *n > 0)?;
     let seconds = total.checked_sub(first)?.as_secs_f64();
     (seconds > 0.0).then(|| decoded as f64 / seconds)
@@ -56,6 +62,8 @@ pub fn percentile(values: &[f64], q: f64) -> Option<f64> {
     }
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
+    // example: 5 values, p95 -> rank 3.8. there is no value number 3.8, so go from number 3 80%
+    // of the way to number 4.
     let rank = q * (sorted.len() - 1) as f64;
     let lower = rank.floor() as usize;
     let upper = rank.ceil() as usize;

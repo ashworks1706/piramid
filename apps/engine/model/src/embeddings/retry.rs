@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
 
+// wait 1 second, then 2, then 4. why longer every time? if the server is drowning, asking again
+// immediately makes it worse.
 /// An [Embedder] that retries recoverable failures with doubling delays.
 pub struct RetryEmbedder {
     inner: Arc<dyn Embedder>,

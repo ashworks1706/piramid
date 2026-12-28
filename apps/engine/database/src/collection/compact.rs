@@ -1,5 +1,15 @@
 //! Rewrites the record store without dead entries, resuming any compaction a crash interrupted.
 
+// the data file only grows, so after many updates most of it is garbage. compaction copies the
+// living documents to a new file and throws the old one away. like moving to a new flat and only
+// taking what you still use.
+//
+// the hard part: we have to replace two files (records and offsets), and a crash can come between
+// them. new records with old offsets = every pointer is wrong. the trick is one tiny empty file,
+// the commit marker:
+// no marker -> the old files are still the truth, delete the new ones
+// marker -> the new files are complete, just finish the moving
+
 use std::collections::HashMap;
 
 use super::Collection;

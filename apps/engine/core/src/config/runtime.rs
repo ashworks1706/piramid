@@ -31,6 +31,9 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
+    // some settings exist but nothing uses them yet. we could just ignore them, but then you turn
+    // on quantization, measure, and wonder why its the same. so better to say "not yet" loud and
+    // early.
     /// Reject a setting this build cannot honour or a combination that contradicts itself.
     pub fn validate(&self) -> Result<(), String> {
         piramid_hardware::compute::strategies::compiled(self.execution)

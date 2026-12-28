@@ -1,5 +1,8 @@
 //! Reading safetensors checkpoints into named tensors on a device.
 
+// a checkpoint is basically a big dictionary: name -> table of numbers. like
+// "model.layers.0.self_attn.q_proj.weight" -> 896 x 896 numbers.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +37,8 @@ impl Weights {
         Self { tensors, dtype }
     }
 
+    // take and not get, because whatever is left at the end is something we forgot to use. see
+    // remaining().
     /// Take a tensor by name, checking its shape and converting it to the model dtype.
     pub fn take(&mut self, name: &str, shape: &[usize]) -> Result<Tensor, InferenceError> {
         let tensor = self
@@ -67,6 +72,9 @@ fn shards(dir: &Path) -> Result<Vec<PathBuf>, InferenceError> {
     if single.is_file() {
         return Ok(vec![single]);
     }
+    // big models are cut in several files, and the index says which name is in which file. many
+    // names point to the same file, so sort + dedup, otherwise we would load it hundreds of
+    // times.
     let index = dir.join("model.safetensors.index.json");
     let text = std::fs::read_to_string(&index).map_err(|e| {
         InferenceError::Load(format!(

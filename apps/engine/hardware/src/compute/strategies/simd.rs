@@ -1,5 +1,14 @@
 //! Explicitly vectorized CPU strategy using the f32x8 type from wide.
 
+// same math as scalar.rs, just 8 numbers per step. think of a tray: instead of carrying one cup,
+// carry 8.
+//
+// the pattern is always the same:
+// 1. cut the vector in pieces of 8
+// 2. add up in 8 separate lanes
+// 3. at the end add the 8 lanes together
+// 4. what is left over (768 / 8 fits, 100 / 8 leaves 4) goes one by one
+
 use wide::f32x8;
 
 use crate::compute::error::ComputeResult;
@@ -18,6 +27,8 @@ fn load(chunk: &[f32]) -> f32x8 {
     ])
 }
 
+// the result can be a tiny bit different from scalar. floats are rounded after every plus, so
+// adding in a different order gives slightly different rounding. thats normal, not a bug.
 /// Sum the lanes of an accumulator.
 #[inline(always)]
 fn total(lanes: f32x8) -> f32 {

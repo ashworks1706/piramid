@@ -19,6 +19,8 @@ pub struct DeviceCapabilities {
     pub total_memory_bytes: u64,
 }
 
+// everything we need from a gpu, written as a list. today only nvidia fills it in. another vendor
+// would have to answer the same list, and the code above would not notice.
 /// The contract a device runtime satisfies, implemented per vendor backend.
 pub trait DeviceRuntime: Send + Sync + std::fmt::Debug {
     /// Backend name, such as cudarc.

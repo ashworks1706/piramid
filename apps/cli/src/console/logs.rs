@@ -1,5 +1,8 @@
 //! Bounded per-unit log buffer, and the file that holds the full output of each unit.
 
+// two places for logs: the screen keeps only the last lines, so the memory doesnt grow forever.
+// the file keeps everything.
+
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -69,6 +72,8 @@ fn log_name(unit: &str) -> String {
     format!("{}.log", stem.trim_matches('-'))
 }
 
+// like a line at the bakery: new ones come in at the back, and when its full the front one has to
+// leave. a VecDeque can do both ends fast, a normal Vec would have to move everything.
 /// Keeps the newest cap lines of one unit.
 #[derive(Debug)]
 pub struct LogBuffer {
@@ -113,6 +118,7 @@ impl LogBuffer {
         self.lines.clear();
     }
 
+    // goes around: after the last line comes the first again. the % count does that.
     /// Index of the next line containing needle, case-insensitively, after from.
     pub fn find(&self, needle: &str, from: usize, backwards: bool) -> Option<usize> {
         if needle.is_empty() || self.lines.is_empty() {

@@ -40,6 +40,8 @@ impl SearchConfig {
     }
 }
 
+// exact = look at everything. always right, and with a few thousand vectors its fast anyway. ivf
+// = look only at the nearest groups. faster with many vectors, but it can miss one.
 /// How a collection finds the candidates a query scores.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -60,10 +62,15 @@ impl Default for IndexConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct IvfConfig {
+    // why the square root? with 10000 vectors its 100 groups with about 100 in each. too few
+    // groups and each one is huge, too many and we spend all the time comparing with centroids.
+    // the root sits in the middle.
     /// Number of partitions. None trains the square root of the live document count, at least nprobe.
     pub nlist: Option<usize>,
     /// Partitions a query scores unless the request names its own.
     pub nprobe: usize,
+    // groups made from 50 vectors are just random. so wait until there is enough to see a
+    // pattern, and until then look at everything.
     /// Live documents at which the partitions are trained. Until then a query scores every vector.
     pub train_after: usize,
     /// Upper bound on k-means iterations when training.

@@ -1,5 +1,8 @@
 //! HTTP error mapping: maps a transport-agnostic [ErrorKind] onto a status and JSON body.
 
+// the code inside doesnt know anything about http, it only says "not found" or "too busy". here
+// is the one place where that becomes a 404 or 503.
+
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;

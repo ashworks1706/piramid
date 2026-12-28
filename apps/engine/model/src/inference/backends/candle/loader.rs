@@ -19,6 +19,8 @@ pub struct LoadedDecoder {
     pub runtime: CandleRuntime,
 }
 
+// why fp32 on the cpu, its double the memory? because a normal cpu has no fast fp16 math, so
+// small numbers would be slower there and not faster.
 /// The precision weights load at: auto is the checkpoint precision on a GPU and fp32 on the cpu.
 pub fn weight_precision(setting: Dtype, stored: Precision, on_device: bool) -> Precision {
     match setting {

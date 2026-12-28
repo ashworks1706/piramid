@@ -1,5 +1,13 @@
 //! The chat template a checkpoint ships in tokenizer_config.json, rendered with minijinja.
 
+// a chat model still only continues text. so user and assistant is just one long text with
+// markers in it:
+// <|im_start|>user
+// hi<|im_end|>
+// <|im_start|>assistant
+// and then the model writes on from there. every model was trained with its own markers, so we
+// take the template that came with it and never write our own.
+
 use std::path::Path;
 
 use minijinja::{Environment, ErrorKind};
@@ -93,8 +101,12 @@ impl ChatTemplate {
         let mut environment = Environment::new();
         minijinja_contrib::add_to_environment(&mut environment);
         environment
+            // these templates were written for python, so they call things like text.strip().
+            // this makes that work in rust.
             .set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
         environment.add_function(
+            // the template can complain by itself, like "the first message must be from the
+            // user".
             "raise_exception",
             |message: String| -> Result<String, minijinja::Error> {
                 Err(minijinja::Error::new(ErrorKind::InvalidOperation, message))
@@ -127,6 +139,8 @@ impl ChatTemplate {
         template
             .render(minijinja::context! {
                 messages => messages,
+                // ends the text with "assistant:" (in the markers of the model). without it the
+                // model could just write the next user message for us.
                 add_generation_prompt => true,
                 bos_token => &self.bos_token,
                 eos_token => self.eos_token.as_deref().unwrap_or_default(),

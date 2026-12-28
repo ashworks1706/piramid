@@ -1,5 +1,8 @@
 //! Starts, stops and streams the output of units.
 
+// "just serve" starts cargo, and cargo starts piramid. so its a whole family of processes. if you
+// only kill the first one, the server keeps running and holds the port.
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -28,6 +31,8 @@ impl Runner {
         }
     }
 
+    // setsid = the child gets its own group, and everything it starts is in that group too. then
+    // we can stop all of them with one signal.
     /// Starts a unit in its own process group.
     pub fn start(&mut self, unit: &Unit) -> Result<(), RunnerError> {
         let mut cmd = Command::new("setsid");
@@ -45,6 +50,8 @@ impl Runner {
             })?;
         self.note(&unit.id, format!("stopping process group {pgid}"));
         let mut kill = Command::new("kill");
+        // the minus in front of the number means "the whole group" and not "this one process".
+        // and TERM asks nicely, so the server can still save.
         kill.args(["-TERM", "--", &format!("-{pgid}")]);
         kill.stdout(Stdio::null()).stderr(Stdio::null());
         kill.spawn().map_err(|source| RunnerError::Spawn {
@@ -174,6 +181,8 @@ where
     });
 }
 
+// programs send colors as hidden codes like \x1b[31m. in our own screen they would destroy the
+// drawing.
 /// Strips escape sequences from child output, leaving plain text.
 pub fn sanitize_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());

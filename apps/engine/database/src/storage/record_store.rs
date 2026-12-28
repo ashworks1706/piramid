@@ -1,5 +1,12 @@
 //! The append-only data file documents are written to and read from.
 
+// append only: we never change something in the middle, we only write at the end. a document
+// changed? write the new version at the end and point to that one. the old one stays there as
+// garbage until compaction cleans up.
+//
+// why so wasteful? because its simple and safe. if we crash in the middle of a write, the old
+// version is still there, untouched.
+
 use memmap2::MmapMut;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -15,7 +22,11 @@ use piramid_core::Document;
 /// A collection's data file, memory-mapped when the configuration allows.
 pub struct RecordStore {
     data_file: File,
+    // mmap = the file looks like normal memory. we write to a slice and the os brings it to the
+    // disk when it has time.
     mmap: Option<MmapMut>,
+    // the file is bigger than whats in it, so "end of the file" is not where we write. we
+    // remember the real end ourselves.
     append_cursor: u64,
 }
 
@@ -67,6 +78,8 @@ impl RecordStore {
         Ok(bytes)
     }
 
+    // same as append, but the file grows once for the whole batch and not a little bit for every
+    // document.
     /// Write each entry's bytes at the end of the file, in order, and return where each landed.
     pub fn append_batch(&mut self, entries: &[(uuid::Uuid, Vec<u8>)]) -> Result<Vec<EntryPointer>> {
         let lengths = entries
@@ -173,6 +186,8 @@ pub fn record_length(len: usize) -> Result<u32> {
     })
 }
 
+// after a restart nobody tells us where the end was. but we know where every document is, so the
+// end of the furthest one is it.
 fn next_append_offset(offsets: &std::collections::HashMap<uuid::Uuid, EntryPointer>) -> u64 {
     offsets
         .values()

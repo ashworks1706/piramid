@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
+# the crates are like floors of a house: the top can use the bottom, never the other way around.
+# hardware is the ground. nobody breaks that on purpose, it just happens with one quick import, so
+# a script looks at it every time.
 command -v jq >/dev/null || { echo "check-deps: jq is required"; exit 1; }
 
 # Allowed in-repo dependencies, one edge per line. Any other edge is a violation.
@@ -25,6 +28,8 @@ EOF
 )
 
 # Every in-repo edge Cargo actually sees (path dependencies between workspace members).
+# ask cargo what is really there and dont read the toml files ourselves. path != null means its
+# one of our own crates.
 ACTUAL=$(cargo metadata --format-version 1 --no-deps \
   | jq -r '.packages[] | .name as $from | .dependencies[]
            | select(.path != null)
@@ -52,6 +57,8 @@ for leaf in piramid-hardware; do
   fi
 done
 
+# the list above would already catch it. its here again only to say why: the thing that connects
+# both gets its own crate.
 # piramid-model must not depend on piramid-database.
 if grep -q "^piramid-model -> piramid-database\$" <<<"$ACTUAL"; then
   echo "FAIL piramid-model must not depend on piramid-database"

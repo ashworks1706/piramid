@@ -62,6 +62,8 @@ impl Settings {
     }
 }
 
+// like git does it: works from any folder inside the repo. but a justfile alone is not enough,
+// every project could have one, so look for apps/ too.
 /// Walks up from start to the directory holding the justfile of the repo.
 pub fn repo_root(start: &Path) -> Option<PathBuf> {
     start

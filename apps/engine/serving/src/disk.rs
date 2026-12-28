@@ -1,5 +1,8 @@
 //! Filesystem capacity probing, the one unsafe site in piramid-serving.
 
+// how much space is left? rust has nothing for this in its standard library, so we ask the
+// operating system directly in c. thats why its unsafe, and why its alone in its own small file.
+
 use piramid_core::error::{Result, ServerError};
 
 /// Total and available bytes on the filesystem backing path, or (None, None) off Unix.

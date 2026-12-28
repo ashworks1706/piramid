@@ -2,6 +2,8 @@
 
 extern "C" {
 
+// every thread runs this same function, and the only difference is its number. so first line:
+// "which row am i?". then its the same loop as scalar.rs.
 __global__ void cosine_rows(const float* query, const float* slab, float* out, unsigned int dim,
                  unsigned int rows, float query_norm_sq) {
     unsigned int row = blockIdx.x * blockDim.x + threadIdx.x;
@@ -63,6 +65,8 @@ __global__ void euclidean_squared_rows(const float* query, const float* slab, fl
     out[row] = sum;
 }
 
+// like a school competition: every class (chunk) finds its own k best, and then only the winners
+// play against each other. nobody has to look at everything.
 // One thread per chunk; writes its k highest scores, descending, at offset chunk_id * k.
 __global__ void select_top_k(const float* scores, const unsigned int* in_index, unsigned int has_index,
                   unsigned int n, unsigned int chunk, unsigned int k, float* out_scores,
@@ -85,12 +89,15 @@ __global__ void select_top_k(const float* scores, const unsigned int* in_index, 
     unsigned int filled = 0;
     for (unsigned long long p = start; p < end; ++p) {
         float score = scores[p];
+        // score != score looks silly, but NaN is the only number that is not equal to itself. so
+        // this means "is it NaN?".
         if (score != score || (has_index && in_index[p] == 0xFFFFFFFFu)) {
             continue;
         }
         if (filled == k && score <= best[k - 1]) {
             continue;
         }
+        // insertion sort: start at the bottom and move up until somebody is better.
         unsigned int slot = filled < k ? filled : k - 1;
         while (slot > 0 && best[slot - 1] < score) {
             best[slot] = best[slot - 1];

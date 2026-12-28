@@ -1,5 +1,9 @@
 //! Request id assignment and per-request logging.
 
+// every request gets a name tag. when somebody says "it failed", they send the id and we find
+// exactly that line in the logs. if the caller brings an id, we keep it, so its the same one in
+// their logs and in ours.
+
 use axum::{body::Body, http::Request, middleware::Next, response::Response};
 use std::time::Instant;
 use uuid::Uuid;
@@ -53,6 +57,8 @@ pub async fn assign_request_id(mut req: Request<Body>, next: Next) -> Response {
         res.headers_mut().insert("x-request-id", header);
     }
 
+    // 5xx = our fault -> error. 4xx = their fault -> warn. rest -> info. so you can wake up
+    // somebody for the errors only.
     if status >= 500 {
         tracing::error!(
             target: "piramid::http",

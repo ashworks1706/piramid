@@ -8,6 +8,8 @@ use piramid_core::error::Result;
 use piramid_core::metadata::Metadata;
 use uuid::Uuid;
 
+// vector, metadata and partition of a document belong together. so everybody goes through here,
+// and it can never happen that the vector is gone but its row is still in a partition.
 /// The resident state of one collection: a [VectorStore] and [MetadataStore] with matching entries,
 /// and the [Partitions] of its rows when the collection has an ivf index.
 #[derive(Default)]
@@ -104,6 +106,8 @@ impl ResidentManager {
     }
 }
 
+// dont remove one because "the trait already has a default". the default of as_slab says None, so
+// search would still work, just on the slow path, and nobody would tell us.
 /// Forwards every method of the trait to the store.
 impl VectorReader for ResidentManager {
     fn get(&self, id: &Uuid) -> Option<&[f32]> {

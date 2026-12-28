@@ -170,6 +170,8 @@ pub fn metrics(state: &SharedState) -> Result<MetricsResponse> {
     })
 }
 
+// health = "am i alive?", ready = "can i work?". a server that is shutting down is still alive
+// but not ready.
 /// Readiness report covering loaded collections, collections on disk only, and disk capacity.
 pub fn readyz(state: &SharedState) -> Result<ReadyzResponse> {
     state.ensure_available()?;
@@ -237,6 +239,8 @@ pub fn readyz(state: &SharedState) -> Result<ReadyzResponse> {
     })
 }
 
+// no file is fine, just nothing written yet. but "no permission" is a real problem, so that one
+// stays an error.
 fn optional_file_size(path: &str) -> Result<Option<u64>> {
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(Some(metadata.len())),

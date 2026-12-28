@@ -226,6 +226,8 @@ impl Default for Health {
     }
 }
 
+// one enum for all of it: keys, timer, logs, answers from the server. so there is only one queue
+// and one loop, and nothing can happen at the same time as something else.
 /// Everything that can wake the console.
 #[derive(Debug)]
 pub enum Event {

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::codec;
 
+// the name tag of a collection. the metric is here and not only in the config, because if you
+// store with cosine and later search with dot, the numbers still look fine and mean nothing.
 /// The manifest persisted beside a collection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CollectionMetadata {
@@ -31,6 +33,8 @@ pub const SCHEMA_VERSION: u32 = 2;
 /// Manifest format version written by Piramid 0.2, which has no metric.
 pub const LEGACY_SCHEMA_VERSION: u32 = 1;
 
+// the first two fields are the same in every version, so we can always read at least those and
+// give a nice error like "docs was written by 0.2".
 /// The fields every manifest version starts with.
 #[derive(Deserialize)]
 struct ManifestHeader {
@@ -80,6 +84,8 @@ impl CollectionMetadata {
         Ok(())
     }
 
+    // you never say "this collection has 768 numbers per vector". the first vector says it, and
+    // from then on all the others have to match.
     /// Records the vector width of the collection the first time a vector is stored.
     pub fn set_dimensions(&mut self, dimensions: usize) -> Result<()> {
         match self.dimensions {

@@ -1,5 +1,8 @@
 //! Loads a model from configuration, runs its engine thread, and hands out streamed generations.
 
+// the front desk of the engine. outside is async code with many requests, inside is one normal
+// thread that does math. between them only channels.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -115,6 +118,8 @@ pub struct ModelInfo {
 }
 
 impl InferenceManager {
+    // the order here: read the small json files first, check everything, and only then load the
+    // many gigabytes. so a wrong setting fails in a second and not after two minutes.
     /// Load the model configuration names and start its engine thread.
     pub fn load(
         config: &InferenceConfig,
@@ -221,6 +226,8 @@ impl InferenceManager {
             .map_err(|_| InferenceError::Stopped("the inference engine has stopped".to_string()))?;
         let id = admitted.await.map_err(|_| {
             InferenceError::Stopped("the inference engine has stopped".to_string())
+            // two question marks, two different problems. first: the thread is dead and never
+            // answered. second: it answered, and the answer is no.
         })??;
         Ok(Generation {
             id,
@@ -250,6 +257,8 @@ impl InferenceManager {
     }
 }
 
+// if the manager goes away, the thread has to go too. otherwise it would sit there forever with
+// the gpu memory in its hands.
 impl Drop for InferenceManager {
     fn drop(&mut self) {
         self.shutdown();
@@ -359,6 +368,8 @@ fn start(
         let bytes = spec.parameter_count() * precision.bytes() as u64;
         reservations.push(
             gpu.budget()
+                // reserve before loading. better to hear "doesnt fit" now than crash with out of
+                // memory in the middle.
                 .reserve(MemoryPool::Weights, bytes)
                 .map_err(|e| InferenceError::Load(format!("model weights: {e}")))?,
         );
@@ -368,6 +379,8 @@ fn start(
     let runtime = loaded.runtime;
 
     let layout = model.kv_layout();
+    // weights first, and the cache gets what is left. the weights cant shrink, but a smaller
+    // cache only means fewer people at the same time.
     let budget = kv_budget(config, runtime.ordinal(), gpu)?;
     let page_size = config.kv_cache.page_size;
     let blocks = layout.blocks_within(budget, page_size);
@@ -388,6 +401,8 @@ fn start(
     model.allocate_cache(blocks * page_size)?;
 
     let mut driver = Driver::new(model, hook);
+    // run one fake token. the very first run on a gpu is slow because everything has to get
+    // ready, so let us pay for that and not the first user.
     if config.warmup {
         let batch = StepBatch {
             sequences: vec![StepSequence {
@@ -433,6 +448,8 @@ fn start(
     };
     let (commands, receiver) = mpsc::unbounded_channel();
     let thread = std::thread::Builder::new()
+        // a real thread and not a tokio task. it calculates all day long and would never give the
+        // thread back to the others.
         .name("piramid-inference".to_string())
         .spawn(move || worker::run(driver, scheduler, context, receiver))
         .map_err(|e| InferenceError::Load(format!("inference thread: {e}")))?;
@@ -471,6 +488,8 @@ pub fn eos_set(
     Ok(ids)
 }
 
+// gpu: a share of what is free now, but never more than our own budget says. cpu: no guessing,
+// you have to write a number, because the ram also belongs to everything else on the machine.
 /// Bytes the key/value cache may take.
 #[cfg(feature = "inference-candle")]
 fn kv_budget(

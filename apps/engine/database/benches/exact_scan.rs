@@ -33,6 +33,9 @@ fn exact_scan(c: &mut Criterion) {
     let empty_meta: HashMap<Uuid, Metadata> = HashMap::new();
     let document = Document::new(vec![0.0], String::new());
     let resolve = |_: &Uuid| Ok(Some(document.clone()));
+    // same math both times. slab = the vectors already lie next to each other in memory. gathered
+    // = they are all over the place and have to be collected first. so the difference is only the
+    // collecting.
     let mut group = c.benchmark_group("exact_scan");
 
     for (count, dim) in [(1_000, 384), (8_192, 384), (8_192, 1_536)] {

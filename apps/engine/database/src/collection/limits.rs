@@ -1,6 +1,8 @@
 use super::Collection;
 use piramid_core::error::{Result, ServerError};
 
+// replacing a document doesnt make it one more, so the count doesnt matter there. the bytes still
+// do, because the new version is written at the end and the old one stays until compaction.
 /// Refuses an entry of entry_bytes that would pass a limit; replacing skips the vector count check.
 pub(crate) fn enforce_single(
     collection: &Collection,

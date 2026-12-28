@@ -92,6 +92,9 @@ fn api_router(state: SharedState) -> Router<SharedState> {
         .with_state(state)
 }
 
+// layers are like an onion, and the last one added is on the outside, so its the first one a
+// request meets. thats why the request id comes so late here: also a request that gets rejected
+// by the rate limit should have an id.
 /// Builds the router: /api, the Prometheus endpoint, the OpenAI-compatible /v1 routes, middleware.
 pub fn create_router(state: SharedState, rate_limit: Option<&RateLimit>) -> Router {
     let cors = CorsLayer::new()
@@ -114,10 +117,13 @@ pub fn create_router(state: SharedState, rate_limit: Option<&RateLimit>) -> Rout
             require_api_key,
         ));
     }
+    // health checks have no key. a load balancer only wants to know "are you alive?"
     // Routes added after the authentication layer are served without a key.
     let mut router = router
         .route("/api/health", get(handlers::health))
         .route("/api/readyz", get(handlers::readyz))
+        // 100 MB. sounds like a lot, but 10000 vectors with 768 numbers written as json text are
+        // already in that area.
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
         .layer(cors);
     if let Some(rate_limit) = rate_limit {

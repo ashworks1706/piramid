@@ -26,8 +26,11 @@ pub fn grow_mmap_if_needed(
 ) -> Result<()> {
     let current_size = mapped_or_file_len(mmap.as_deref(), file)?;
     if required_size > current_size {
+        // double it and not just "as much as we need". otherwise every single insert has to
+        // unmap, grow and map again. with doubling that happens less and less often.
         let new_size = required_size.saturating_mul(2);
         if mmap.is_some() {
+            // first let go of the old map, then grow the file, then map it new.
             drop(mmap.take());
             file.set_len(new_size)?;
             *mmap = Some(create_mmap(file)?);

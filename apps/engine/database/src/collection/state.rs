@@ -32,6 +32,9 @@ pub struct Collection {
     pub path: String,
     /// Write-ahead log and checkpoint counters.
     pub checkpoint: CheckpointManager,
+    // the files on the disk and what we have in memory might not match anymore. reading an old
+    // value is annoying, but writing now could break it for good. so stop writing, and opening it
+    // again repairs it.
     /// Why a committed compaction could not finish in memory; while set, writes are refused.
     pub(crate) unfinished_compaction: Option<String>,
 }
@@ -46,6 +49,9 @@ impl Collection {
         Ok(())
     }
 
+    // some settings we can just change while running, like the limits. others are baked in when
+    // the collection opens, like mmap or the index. saying "ok" and doing nothing would be the
+    // worst answer, so name the setting and refuse.
     /// First setting in next that needs a reopen, named by its path; None if next applies live.
     pub fn setting_needing_reopen(
         &self,
@@ -173,6 +179,7 @@ impl Collection {
         self.page(0, usize::MAX)
     }
 
+    // memory is only a copy. the file is the truth, so we can always build this again from zero.
     /// Replace the resident vectors and metadata with those of every document the offsets name,
     /// then train the partitions when they are due.
     pub(crate) fn load_resident(&mut self) -> Result<()> {
@@ -195,6 +202,8 @@ impl Collection {
         let metric = self.metric();
         let centroids = SidecarManager::at(&self.path)
             .load_centroids()?
+            // old centroids are only good if nothing changed since then. otherwise forget them
+            // and train again, its just time.
             .filter(|centroids| {
                 centroids.metric == metric
                     && Some(centroids.dim) == self.manifest.dimensions

@@ -2,6 +2,8 @@
 
 use crate::error::{Result, ServerError};
 
+// one NaN is like poison: everything you calculate with it is also NaN. so keep it out at the
+// door, later you would never find where it came from.
 /// Reject empty vectors and any non-finite component.
 pub fn validate_vector(vector: &[f32]) -> Result<()> {
     if vector.is_empty() {
@@ -89,6 +91,8 @@ pub fn validate_text(text: &str) -> Result<()> {
     Ok(())
 }
 
+// the name becomes a file name. so with "../../etc/passwd" somebody could write outside of our
+// folder. only letters, numbers, _ and - and the problem is gone.
 /// Restricted to characters safe as a filename stem on every platform.
 pub fn validate_collection_name(name: &str) -> Result<()> {
     if name.is_empty() {

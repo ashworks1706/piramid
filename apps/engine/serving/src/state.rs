@@ -1,5 +1,8 @@
 //! Process-wide shared state of the server.
 
+// everything that lives as long as the server does, in one place. every request gets a pointer to
+// it.
+
 use parking_lot::RwLock;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -38,6 +41,9 @@ pub struct AppState {
     pub read_only: Arc<AtomicBool>,
     /// The configuration in effect, replaced on reload.
     pub app_config: Arc<RwLock<Config>>,
+    // why remember the old one? to compare. a new port in the config changes nothing while we
+    // run. without this check the reload would say "ok" and you would wonder all day why nothing
+    // happened.
     /// The startup block the process booted with. A reload that changes it is refused.
     booted_with: StartupConfig,
     /// The inference settings the model was loaded with. A reload that changes them is refused.
@@ -160,6 +166,8 @@ impl AppState {
         failures
     }
 
+    // check everything first and change after. if collection 5 of 10 says no in the middle, half
+    // of them would be on the new config and half on the old one.
     /// Re-reads config from the boot source and applies its runtime block to open collections.
     pub fn reload_config(&self) -> Result<Config> {
         let new_cfg = piramid_core::config::loader::load_from(&self.config_source)
@@ -219,6 +227,9 @@ impl AppState {
         super::disk::free_bytes(&self.data_dir)
     }
 
+    // a full disk is the worst thing for a database, because then it cant even clean up. so stop
+    // writing while there is still some room. reading still works, and so does deleting a whole
+    // collection.
     /// Error with 503 when shutting down or below the free-space floor.
     pub fn ensure_write_allowed(&self) -> Result<()> {
         self.ensure_available()?;
@@ -233,6 +244,8 @@ impl AppState {
             )
         })?;
         if free >= min_free {
+            // swap gives back the old value. so this logs only once, when it changes, and not at
+            // every write.
             if self.read_only.swap(false, Ordering::Relaxed) {
                 tracing::info!(
                     target: "piramid::disk",

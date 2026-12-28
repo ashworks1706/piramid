@@ -1,5 +1,14 @@
 //! The Qwen2 and Qwen3 dense decoders on candle, run one layer at a time with a page-pooled cache.
 
+// the real model. one layer does two things:
+// 1. attention -> every token looks at the tokens before it and takes what it needs
+// 2. mlp -> every token thinks about it alone
+// and both times the result is added to what was there before, not replaced. so a layer only has
+// to say what should change.
+//
+// what is special here: tokens of different users go through together in one long row, and only
+// inside attention they are split again. a word is not allowed to look at another users words.
+
 use candle_core::{DType, Device, Module, Tensor};
 use candle_nn::{Embedding, Linear, RmsNorm};
 use piramid_core::error::InferenceError;
@@ -57,6 +66,7 @@ impl std::fmt::Debug for QwenModel {
     }
 }
 
+// slots 16,17,18,19 can be copied in one go. so instead of 4 copies its 1.
 /// Consecutive tokens of one sequence written to consecutive cache slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WriteRun {
@@ -108,6 +118,8 @@ impl QwenModel {
         let kv_width = spec.kv_heads * head_dim;
         let eps = spec.rms_norm_eps;
 
+        // some checkpoints write "model." in front of every name and some dont, so look once and
+        // remember.
         let root = if weights.contains("model.embed_tokens.weight") {
             "model."
         } else {
@@ -165,6 +177,8 @@ impl QwenModel {
             });
         }
         let norm = RmsNorm::new(weights.take(&format!("{root}norm.weight"), &[hidden])?, eps);
+        // tied = the same table is used twice: at the start number -> meaning, at the end meaning
+        // -> number. saves a lot, because this table is one of the biggest.
         let lm_head = if spec.tie_word_embeddings && !weights.contains("lm_head.weight") {
             Linear::new(embed_weight.clone(), None)
         } else {
@@ -173,6 +187,8 @@ impl QwenModel {
                 None,
             )
         };
+        // something left over? then this model has a part we dont know about, and the output
+        // would be a bit wrong without any error. better stop.
         let unused = weights.remaining();
         if !unused.is_empty() {
             return Err(InferenceError::Load(format!(
@@ -211,6 +227,14 @@ impl QwenModel {
         })
     }
 
+    // q = what am i looking for? k = what do i have? v = what do i give you if we match?
+    //
+    // steps:
+    // 1. make q, k, v from every token
+    // 2. turn q and k by their position (rope), so the model knows who comes before whom
+    // 3. write the new k and v in the cache
+    // 4. read all k and v of this sequence, old and new
+    // 5. q * k = how well do we match -> softmax -> mix the v with it
     fn attention(
         &self,
         layer: usize,
@@ -221,10 +245,13 @@ impl QwenModel {
         let (key_store, value_store) = (&self.keys[layer], &self.values[layer]);
         let spec = &self.spec;
         let head_dim = spec.head_dim;
+        // how many query heads share one key/value head. 14 / 2 = 7.
         let groups = spec.attention_heads / spec.kv_heads;
         let q_all = weights.q_proj.forward(normed)?;
         let k_all = weights.k_proj.forward(normed)?;
         let v_all = weights.v_proj.forward(normed)?;
+        // without this the scores get bigger the wider the head is, and then softmax gives 100%
+        // to one token and nothing to the rest.
         let scale = 1.0 / (head_dim as f64).sqrt();
 
         let mut outputs = Vec::with_capacity(pass.sequences.len());
@@ -240,9 +267,13 @@ impl QwenModel {
                 .contiguous()?;
             let mut k = tokens_first(&k_all, spec.kv_heads)?;
             if let (Some(q_norm), Some(k_norm)) = (&weights.q_norm, &weights.k_norm) {
+                // only qwen3 has this. it brings q and k to a normal size first, so the scores
+                // cant explode.
                 q = q_norm.forward(&q)?;
                 k = k_norm.forward(&k)?;
             }
+            // before the cache, so the position is already inside the saved keys and we never
+            // have to do it again for old tokens.
             let q = candle_nn::rotary_emb::rope(&q, &sequence.cos, &sequence.sin)?;
             let k = candle_nn::rotary_emb::rope_thd(&k, &sequence.cos, &sequence.sin)?;
 
@@ -251,6 +282,8 @@ impl QwenModel {
                 .squeeze(0)?
                 .to_dtype(self.kv_dtype)?
                 .contiguous()?;
+            // write first and read after. so a new token finds itself in the cache too, like any
+            // other.
             for run in &sequence.write_runs {
                 key_store.slice_set(&k_rows.narrow(0, run.token, run.len)?, 0, run.slot)?;
                 value_store.slice_set(&v_rows.narrow(0, run.token, run.len)?, 0, run.slot)?;
@@ -258,6 +291,8 @@ impl QwenModel {
 
             let gather = |store: &Tensor| -> candle_core::Result<Tensor> {
                 let rows = store
+                    // the pages are all over the place, like 3, 8, 1. this picks them in the
+                    // right order.
                     .index_select(&sequence.context, 0)?
                     .to_dtype(self.dtype)?;
                 let context = rows.dim(0)?;
@@ -267,6 +302,7 @@ impl QwenModel {
                 } else {
                     heads
                         .unsqueeze(2)?
+                        // 2 kv heads have to look like 14, so everyone is repeated 7 times.
                         .expand((1, spec.kv_heads, groups, context, head_dim))?
                         .reshape((1, spec.attention_heads, context, head_dim))
                 }
@@ -297,6 +333,8 @@ impl QwenModel {
         let attended = self.attention(layer, &normed, pass)?;
         let hidden = (residual + attended)?;
         let normed = weights.post_attention_norm.forward(&hidden)?;
+        // the gate says for every number how much of it goes through. so its not just "calculate
+        // something" but also "is that even important right now?"
         let gate = weights.gate_proj.forward(&normed)?.silu()?;
         let up = weights.up_proj.forward(&normed)?;
         let mlp = weights.down_proj.forward(&(gate * up)?)?;
@@ -304,6 +342,8 @@ impl QwenModel {
         Ok(())
     }
 
+    // gives a hook the real address on the gpu, no copy. thats also why there are so many checks
+    // here: with a wrong address nobody stops you.
     /// Visit contiguous f32 rows in place on the device buffer backing them; None means CPU rows.
     #[cfg(feature = "gpu-cuda")]
     fn device_rows(
@@ -357,6 +397,8 @@ impl QwenModel {
         Ok(None)
     }
 
+    // for 500 prompt tokens we only need the scores after the last one. the other 499 would be
+    // 499 * 150000 numbers for nothing.
     /// The normalised last-token hidden state of every sequence that asked for logits.
     fn last_token_states(&self, pass: &QwenPass) -> Result<Option<Tensor>, InferenceError> {
         let last = pass
@@ -427,6 +469,7 @@ impl QwenModel {
                     .map_err(runtime)?;
             let cos = self.cos.narrow(0, step.start, len).map_err(runtime)?;
             let sin = self.sin.narrow(0, step.start, len).map_err(runtime)?;
+            // one token alone has nobody after it, so there is nothing to hide.
             let mask = if len > 1 {
                 Some(causal_mask(len, step.start, self.dtype, &self.device).map_err(runtime)?)
             } else {
@@ -470,6 +513,8 @@ impl DecoderModel for QwenModel {
         None
     }
 
+    // everything at once at the start. then it cant happen that the memory is gone in the middle
+    // of somebodys answer.
     fn allocate_cache(&mut self, slots: usize) -> Result<(), InferenceError> {
         self.keys.clear();
         self.values.clear();
@@ -515,6 +560,8 @@ impl DecoderModel for QwenModel {
         })?;
         let (offset, len) = (step.offset, step.len);
         let hidden_size = self.spec.hidden_size;
+        // the model works in fp16 but the vector search in f32, so change it for the hook and
+        // change it back after.
         let rows = pass
             .hidden
             .narrow(1, offset, len)
@@ -535,6 +582,8 @@ impl DecoderModel for QwenModel {
             }
         };
         let total = pass.hidden.dim(1).map_err(runtime)?;
+        // only one sequence in here? then just swap it. otherwise cut the long row, put the new
+        // part in, and glue it together again.
         if offset == 0 && len == total {
             pass.hidden = replacement;
             return Ok(());
@@ -570,6 +619,9 @@ impl DecoderModel for QwenModel {
     }
 }
 
+// rope: turn the vector a bit for every position, like the hands of a clock. some hands are fast,
+// some are slow, and together they tell you the position. cos and sin never change, so calculate
+// them once for all positions.
 fn rotary_tables(
     spec: &ModelSpec,
     dtype: DType,
@@ -599,6 +651,11 @@ fn rotary_tables(
     build().map_err(runtime)
 }
 
+// 0 = you can look, -infinity = you cant. why infinity? it gets added to the score, and softmax
+// makes exactly 0% out of it. with 3 tokens:
+// [0, -inf, -inf]
+// [0,   0,  -inf]
+// [0,   0,    0 ]
 fn causal_mask(
     len: usize,
     start: usize,
@@ -620,6 +677,7 @@ fn causal_mask(
     Tensor::from_vec(values, (len, context), device)?.to_dtype(dtype)
 }
 
+// example: slots [4, 5, 6, 20, 21] -> (slot 4, 3 long), (slot 20, 2 long).
 /// Contiguous runs of slots, each starting at a slot and a token index.
 pub fn runs(slots: &[u32]) -> Vec<WriteRun> {
     let mut runs: Vec<WriteRun> = Vec::new();

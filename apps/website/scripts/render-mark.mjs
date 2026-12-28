@@ -26,6 +26,8 @@ const ACCENT = "#22d3ee";
 const ACCENT_DIM = "#0e7490";
 const BG = "#05070c";
 
+// its a ts file, but between [ and ] its normal json. so cut that part out and dont bother with a
+// ts parser.
 const source = readFileSync(path.join(SITE, "lib", "cli-frames.ts"), "utf8");
 const frames = JSON.parse(
   source.slice(source.indexOf("= [") + 2, source.lastIndexOf("]") + 1),
