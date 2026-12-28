@@ -4,18 +4,38 @@
 // every few seconds and picks them up, we never send anything ourselves.
 //
 // gauge = can go up and down, like a thermometer. counter = only goes up, like the km in a car.
+//
+// one function per group of numbers. to add a number, add one line to the table of its group.
 
 use piramid_core::observability::prometheus::{MetricType, Registry};
 
 use crate::services::api::{
-    GpuBudgetResponse, GpuMetricsResponse, HostMetricsResponse, InferenceMetricsResponse,
-    MetricsResponse,
+    CollectionMetrics, EmbeddingMetricsResponse, GpuBudgetResponse, GpuMetricsResponse,
+    GpuPoolResponse, HostMetricsResponse, InferenceMetricsResponse, MetricsResponse, WalStats,
 };
+
+/// Name, help text, and how to read the value from one item. None leaves the item out.
+type LabelledGauge<T> = (&'static str, &'static str, fn(&T) -> Option<f64>);
 
 /// Render a metrics snapshot in the Prometheus text format.
 pub fn render(metrics: &MetricsResponse) -> String {
     let mut registry = Registry::new();
+    render_totals(&mut registry, metrics);
+    render_collections(&mut registry, &metrics.collections);
+    render_wal(&mut registry, &metrics.wal_stats);
+    render_embedding(&mut registry, &metrics.embedding);
+    render_host(&mut registry, &metrics.host);
+    render_gpus(&mut registry, &metrics.gpus);
+    if let Some(budget) = &metrics.gpu_budget {
+        render_gpu_budget(&mut registry, budget);
+    }
+    if let Some(inference) = &metrics.inference {
+        render_inference(&mut registry, inference);
+    }
+    registry.render()
+}
 
+fn render_totals(registry: &mut Registry, metrics: &MetricsResponse) {
     registry.metric(
         "piramid_collections_total",
         "Number of collections currently loaded.",
@@ -28,114 +48,89 @@ pub fn render(metrics: &MetricsResponse) -> String {
         MetricType::Gauge,
         metrics.total_vectors as f64,
     );
+}
 
-    let by_collection = |extract: fn(&crate::services::api::CollectionMetrics) -> Option<f64>| {
-        metrics
-            .collections
-            .iter()
-            .filter_map(|c| extract(c).map(|value| (vec![("collection", c.name.clone())], value)))
-            .collect::<Vec<_>>()
-    };
+fn render_collections(registry: &mut Registry, collections: &[CollectionMetrics]) {
+    let gauges: [LabelledGauge<CollectionMetrics>; 6] = [
+        (
+            "piramid_collection_vectors",
+            "Vectors in a collection.",
+            |collection| Some(collection.vector_count as f64),
+        ),
+        (
+            "piramid_collection_memory_bytes",
+            "Approximate resident bytes for a collection.",
+            |collection| Some(collection.memory_usage_bytes as f64),
+        ),
+        (
+            "piramid_collection_insert_latency_ms",
+            "Mean insert latency in milliseconds.",
+            |collection| collection.insert_latency_ms.map(f64::from),
+        ),
+        (
+            "piramid_collection_search_latency_ms",
+            "Mean search latency in milliseconds.",
+            |collection| collection.search_latency_ms.map(f64::from),
+        ),
+        (
+            "piramid_collection_lock_read_ms",
+            "Mean time waiting for a collection read lock, in milliseconds.",
+            |collection| collection.lock_read_ms.map(f64::from),
+        ),
+        (
+            "piramid_collection_lock_write_ms",
+            "Mean time waiting for a collection write lock, in milliseconds.",
+            |collection| collection.lock_write_ms.map(f64::from),
+        ),
+    ];
+    render_labelled(registry, collections, &gauges, |collection| {
+        ("collection", collection.name.clone())
+    });
+}
 
-    registry.metric_family(
-        "piramid_collection_vectors",
-        "Vectors in a collection.",
-        MetricType::Gauge,
-        by_collection(|c| Some(c.vector_count as f64)),
-    );
-    registry.metric_family(
-        "piramid_collection_memory_bytes",
-        "Approximate resident bytes for a collection.",
-        MetricType::Gauge,
-        by_collection(|c| Some(c.memory_usage_bytes as f64)),
-    );
-    registry.metric_family(
-        "piramid_collection_insert_latency_ms",
-        "Mean insert latency in milliseconds.",
-        MetricType::Gauge,
-        by_collection(|c| c.insert_latency_ms.map(f64::from)),
-    );
-    registry.metric_family(
-        "piramid_collection_search_latency_ms",
-        "Mean search latency in milliseconds.",
-        MetricType::Gauge,
-        by_collection(|c| c.search_latency_ms.map(f64::from)),
-    );
-    registry.metric_family(
-        "piramid_collection_lock_read_ms",
-        "Mean time waiting for a collection read lock, in milliseconds.",
-        MetricType::Gauge,
-        by_collection(|c| c.lock_read_ms.map(f64::from)),
-    );
-    registry.metric_family(
-        "piramid_collection_lock_write_ms",
-        "Mean time waiting for a collection write lock, in milliseconds.",
-        MetricType::Gauge,
-        by_collection(|c| c.lock_write_ms.map(f64::from)),
-    );
+fn render_wal(registry: &mut Registry, wal_stats: &[WalStats]) {
+    let gauges: [LabelledGauge<WalStats>; 2] = [
+        (
+            "piramid_wal_size_bytes",
+            "Write-ahead log size for a collection.",
+            |wal| wal.wal_size_bytes.map(|bytes| bytes as f64),
+        ),
+        (
+            "piramid_wal_checkpoint_age_seconds",
+            "Seconds since a collection last checkpointed.",
+            |wal| wal.checkpoint_age_secs.map(|age_secs| age_secs as f64),
+        ),
+    ];
+    render_labelled(registry, wal_stats, &gauges, |wal| {
+        ("collection", wal.collection.clone())
+    });
+}
 
-    registry.metric_family(
-        "piramid_wal_size_bytes",
-        "Write-ahead log size for a collection.",
-        MetricType::Gauge,
-        metrics
-            .wal_stats
-            .iter()
-            .filter_map(|w| {
-                w.wal_size_bytes
-                    .map(|bytes| (vec![("collection", w.collection.clone())], bytes as f64))
-            })
-            .collect::<Vec<_>>(),
-    );
-    registry.metric_family(
-        "piramid_wal_checkpoint_age_seconds",
-        "Seconds since a collection last checkpointed.",
-        MetricType::Gauge,
-        metrics
-            .wal_stats
-            .iter()
-            .filter_map(|w| {
-                w.checkpoint_age_secs
-                    .map(|age| (vec![("collection", w.collection.clone())], age as f64))
-            })
-            .collect::<Vec<_>>(),
-    );
-
+fn render_embedding(registry: &mut Registry, embedding: &EmbeddingMetricsResponse) {
     registry.metric(
         "piramid_embedding_requests_total",
         "Embedding requests issued to the provider.",
         MetricType::Counter,
-        metrics.embedding.requests as f64,
+        embedding.requests as f64,
     );
     registry.metric(
         "piramid_embedding_texts_total",
         "Texts submitted for embedding.",
         MetricType::Counter,
-        metrics.embedding.texts as f64,
+        embedding.texts as f64,
     );
     registry.optional_metric(
         "piramid_embedding_tokens_total",
         "Tokens reported by the embedding provider.",
         MetricType::Counter,
-        metrics.embedding.total_tokens.map(|tokens| tokens as f64),
+        embedding.total_tokens.map(|tokens| tokens as f64),
     );
     registry.optional_metric(
         "piramid_embedding_latency_ms",
         "Mean embedding request latency in milliseconds.",
         MetricType::Gauge,
-        metrics.embedding.avg_latency_ms.map(f64::from),
+        embedding.avg_latency_ms.map(f64::from),
     );
-
-    render_host(&mut registry, &metrics.host);
-    render_gpus(&mut registry, &metrics.gpus);
-    if let Some(budget) = &metrics.gpu_budget {
-        render_gpu_budget(&mut registry, budget);
-    }
-    if let Some(inference) = &metrics.inference {
-        render_inference(&mut registry, inference);
-    }
-
-    registry.render()
 }
 
 // leave it out and dont write 0. a 0 looks like "nothing to do", but the truth is "no idea".
@@ -173,6 +168,35 @@ pub fn render_host(registry: &mut Registry, host: &HostMetricsResponse) {
     );
 }
 
+/// Writes one GPU reading per device labelled by its index, skipping ones it could not measure.
+pub fn render_gpus(registry: &mut Registry, gpus: &[GpuMetricsResponse]) {
+    let gauges: [LabelledGauge<GpuMetricsResponse>; 4] = [
+        (
+            "piramid_gpu_memory_used_bytes",
+            "Device memory in use on a GPU.",
+            |gpu| gpu.memory_used_bytes.map(|bytes| bytes as f64),
+        ),
+        (
+            "piramid_gpu_memory_total_bytes",
+            "Device memory installed on a GPU.",
+            |gpu| gpu.memory_total_bytes.map(|bytes| bytes as f64),
+        ),
+        (
+            "piramid_gpu_utilization_percent",
+            "Share of the last sample period during which a kernel ran on a GPU, from 0 to 100.",
+            |gpu| gpu.utilization_percent.map(f64::from),
+        ),
+        (
+            "piramid_gpu_temperature_celsius",
+            "Temperature of a GPU die in degrees Celsius.",
+            |gpu| gpu.temperature_celsius.map(f64::from),
+        ),
+    ];
+    render_labelled(registry, gpus, &gauges, |gpu| {
+        ("gpu", gpu.index.to_string())
+    });
+}
+
 /// Write the device memory budget and the capacity and use of each pool.
 fn render_gpu_budget(registry: &mut Registry, budget: &GpuBudgetResponse) {
     registry.metric(
@@ -181,25 +205,21 @@ fn render_gpu_budget(registry: &mut Registry, budget: &GpuBudgetResponse) {
         MetricType::Gauge,
         budget.usable_bytes as f64,
     );
-    let by_pool = |extract: fn(&crate::services::api::GpuPoolResponse) -> u64| {
-        budget
-            .pools
-            .iter()
-            .map(|pool| (vec![("pool", pool.pool.to_string())], extract(pool) as f64))
-            .collect::<Vec<_>>()
-    };
-    registry.metric_family(
-        "piramid_gpu_pool_capacity_bytes",
-        "Device memory a pool may hold.",
-        MetricType::Gauge,
-        by_pool(|pool| pool.capacity_bytes),
-    );
-    registry.metric_family(
-        "piramid_gpu_pool_used_bytes",
-        "Device memory reserved in a pool.",
-        MetricType::Gauge,
-        by_pool(|pool| pool.used_bytes),
-    );
+    let gauges: [LabelledGauge<GpuPoolResponse>; 2] = [
+        (
+            "piramid_gpu_pool_capacity_bytes",
+            "Device memory a pool may hold.",
+            |pool| Some(pool.capacity_bytes as f64),
+        ),
+        (
+            "piramid_gpu_pool_used_bytes",
+            "Device memory reserved in a pool.",
+            |pool| Some(pool.used_bytes as f64),
+        ),
+    ];
+    render_labelled(registry, &budget.pools, &gauges, |pool| {
+        ("pool", pool.pool.to_string())
+    });
 }
 
 fn render_inference(registry: &mut Registry, inference: &InferenceMetricsResponse) {
@@ -315,37 +335,19 @@ fn render_inference(registry: &mut Registry, inference: &InferenceMetricsRespons
     }
 }
 
-/// Writes one GPU reading per device labelled by its index, skipping ones it could not measure.
-pub fn render_gpus(registry: &mut Registry, gpus: &[GpuMetricsResponse]) {
-    let by_device = |extract: fn(&GpuMetricsResponse) -> Option<f64>| {
-        gpus.iter()
-            .filter_map(|gpu| {
-                extract(gpu).map(|value| (vec![("gpu", gpu.index.to_string())], value))
-            })
-            .collect::<Vec<_>>()
-    };
-    registry.metric_family(
-        "piramid_gpu_memory_used_bytes",
-        "Device memory in use on a GPU.",
-        MetricType::Gauge,
-        by_device(|gpu| gpu.memory_used_bytes.map(|bytes| bytes as f64)),
-    );
-    registry.metric_family(
-        "piramid_gpu_memory_total_bytes",
-        "Device memory installed on a GPU.",
-        MetricType::Gauge,
-        by_device(|gpu| gpu.memory_total_bytes.map(|bytes| bytes as f64)),
-    );
-    registry.metric_family(
-        "piramid_gpu_utilization_percent",
-        "Share of the last sample period during which a kernel ran on a GPU, from 0 to 100.",
-        MetricType::Gauge,
-        by_device(|gpu| gpu.utilization_percent.map(f64::from)),
-    );
-    registry.metric_family(
-        "piramid_gpu_temperature_celsius",
-        "Temperature of a GPU die in degrees Celsius.",
-        MetricType::Gauge,
-        by_device(|gpu| gpu.temperature_celsius.map(f64::from)),
-    );
+// ten collections = ten times the same number. prometheus tells them apart by a label:
+// piramid_collection_vectors{collection="docs"} 42
+/// Writes every gauge once per item, with the label that says which item it belongs to.
+fn render_labelled<T>(
+    registry: &mut Registry,
+    items: &[T],
+    gauges: &[LabelledGauge<T>],
+    label: fn(&T) -> (&'static str, String),
+) {
+    for (name, help, read_value) in gauges {
+        let samples = items
+            .iter()
+            .filter_map(|item| Some((vec![label(item)], read_value(item)?)));
+        registry.metric_family(name, help, MetricType::Gauge, samples);
+    }
 }

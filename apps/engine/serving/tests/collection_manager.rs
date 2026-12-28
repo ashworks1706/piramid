@@ -5,19 +5,19 @@
 )]
 //! Collection handling through the serving layer.
 
-use axum::{
-    extract::{Path, State},
-    Json,
-};
+use std::fs;
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::Json;
 use piramid_core::config::Config;
 use piramid_core::error::{ErrorKind, PiramidError};
 use piramid_core::Document;
 use piramid_database::Collection;
-use piramid_serving::http::handlers::{collections, vectors};
+use piramid_serving::http::handlers::{collections, search, vectors};
 use piramid_serving::http::ApiResult;
 use piramid_serving::services::api::{InsertRequest, ListVectorsQuery, SearchRequest};
 use piramid_serving::state::AppState;
-use std::{fs, sync::Arc};
 
 fn cleanup_dir(path: &str) {
     let _ = fs::remove_dir_all(path);
@@ -193,7 +193,7 @@ async fn search_applies_a_metadata_filter_from_the_request() {
     let mut filter = std::collections::HashMap::new();
     filter.insert("lang".to_string(), ops);
 
-    let response = vectors::search_vectors(
+    let response = search::search_vectors(
         State(state.clone()),
         Path("docs".to_string()),
         axum::Extension(piramid_serving::http::request_id::RequestId("test".into())),
@@ -346,7 +346,7 @@ impl piramid_model::embeddings::Embedder for CountsSome {
 #[tokio::test]
 async fn embed_total_tokens_is_absent_when_any_text_went_uncounted() {
     use piramid_serving::services::api::EmbedRequest;
-    use piramid_serving::services::embedding::embed_text;
+    use piramid_serving::services::embeddings::embed_text;
 
     let data_dir = concat!(
         env!("CARGO_TARGET_TMPDIR"),
@@ -367,12 +367,12 @@ async fn embed_total_tokens_is_absent_when_any_text_went_uncounted() {
         metadata: Vec::new(),
     };
 
-    let counted = embed_text(&state, "docs".to_string(), request(&["1 one", "2 two"]))
+    let counted = embed_text(&state, "docs", request(&["1 one", "2 two"]))
         .await
         .unwrap();
     assert_eq!(counted.total_tokens, Some(6));
 
-    let mixed = embed_text(&state, "docs".to_string(), request(&["1 one", "two"]))
+    let mixed = embed_text(&state, "docs", request(&["1 one", "two"]))
         .await
         .unwrap();
     assert_eq!(mixed.total_tokens, None);
@@ -422,7 +422,7 @@ async fn a_filtered_search_returns_k_matches_when_the_best_documents_do_not_matc
     .unwrap();
     assert_eq!(inserted.0.count, 40);
 
-    let response = vectors::search_vectors(
+    let response = search::search_vectors(
         State(state.clone()),
         Path("docs".to_string()),
         axum::Extension(piramid_serving::http::request_id::RequestId("test".into())),

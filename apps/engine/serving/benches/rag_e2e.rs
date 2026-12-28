@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dataset::Question;
 use piramid_core::config::{CollectionConfig, HardwareConfig, InferenceConfig, SamplingConfig};
 use piramid_core::metadata::{Metadata, MetadataValue};
 use piramid_core::Document;
@@ -36,11 +37,9 @@ use piramid_model::inference::tokenizer::ChatMessage;
 use piramid_model::inference::InferenceManager;
 use piramid_serving::services::api::PassageDto;
 use piramid_serving::services::generation::insert_passages;
-use serde::{Deserialize, Serialize};
-
-use dataset::Question;
 use plan::{Arm, Plan};
 use report::{ArmSummary, Record};
+use serde::{Deserialize, Serialize};
 
 /// Metadata field holding the dataset id of a stored passage.
 const PASSAGE_ID: &str = "passage_id";

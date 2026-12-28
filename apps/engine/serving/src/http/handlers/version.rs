@@ -1,6 +1,6 @@
 //! GET /api/version.
 
-use axum::response::Json;
+use axum::Json;
 
 use crate::services::api::VersionResponse;
 

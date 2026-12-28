@@ -6,6 +6,7 @@ pub mod handlers;
 pub mod prometheus;
 pub mod rate_limit;
 pub mod request_id;
+mod request_log;
 pub mod routes;
 pub mod serve;
 

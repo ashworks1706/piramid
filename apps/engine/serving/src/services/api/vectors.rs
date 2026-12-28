@@ -1,7 +1,8 @@
 //! Document insert, read, list, delete and upsert request and response shapes.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
 
 /// Insert one or more documents. Always a list, even for one document.
 #[derive(Deserialize)]

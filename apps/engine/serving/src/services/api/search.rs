@@ -1,7 +1,12 @@
-//! Vector search request and response shapes.
+//! Vector, range and text search request and response shapes.
+
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use serde_json::Value;
+
+/// A metadata predicate: field name, then operator, then value.
+pub type FilterRequest = HashMap<String, HashMap<String, Value>>;
 
 /// Number of hits a search returns when the request omits k.
 pub fn default_k() -> usize {
@@ -22,7 +27,7 @@ pub struct SearchRequest {
     pub metric: Option<String>,
     /// Metadata predicate, mapping a field name to an operator and value.
     #[serde(default)]
-    pub filter: Option<HashMap<String, HashMap<String, serde_json::Value>>>,
+    pub filter: Option<FilterRequest>,
     /// Partitions of an ivf index to score. The configured nprobe when omitted; refused on a
     /// collection with an exact index.
     #[serde(default)]
@@ -45,7 +50,28 @@ pub struct RangeSearchRequest {
     pub metric: Option<String>,
     /// Metadata predicate, mapping a field name to an operator and value.
     #[serde(default)]
-    pub filter: Option<HashMap<String, HashMap<String, serde_json::Value>>>,
+    pub filter: Option<FilterRequest>,
+    /// Partitions of an ivf index to score. The configured nprobe when omitted; refused on a
+    /// collection with an exact index.
+    #[serde(default)]
+    pub nprobe: Option<usize>,
+}
+
+/// Embed the query text and search with the resulting vector.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextSearchRequest {
+    /// Text to embed as the query.
+    pub query: String,
+    /// Maximum number of hits returned. 10 when omitted.
+    #[serde(default = "default_k")]
+    pub k: usize,
+    /// Similarity metric: cosine, euclidean or dot. The metric of the collection when omitted.
+    #[serde(default)]
+    pub metric: Option<String>,
+    /// Metadata predicate, mapping a field name to an operator and value.
+    #[serde(default)]
+    pub filter: Option<FilterRequest>,
     /// Partitions of an ivf index to score. The configured nprobe when omitted; refused on a
     /// collection with an exact index.
     #[serde(default)]
@@ -62,7 +88,7 @@ pub struct HitResponse {
     /// Text stored with the document.
     pub text: String,
     /// Metadata stored with the document.
-    pub metadata: HashMap<String, serde_json::Value>,
+    pub metadata: HashMap<String, Value>,
 }
 
 /// One result list per query vector, in request order.
