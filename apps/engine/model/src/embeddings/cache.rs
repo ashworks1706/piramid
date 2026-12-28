@@ -1,9 +1,10 @@
 //! An Embedder wrapper that caches by text, evicting least-recently-used entries.
 
+use std::num::NonZeroUsize;
+
 use async_trait::async_trait;
 use lru::LruCache;
 use parking_lot::Mutex;
-use std::num::NonZeroUsize;
 
 use super::embedder::{Embedder, EmbeddingResponse, EmbeddingResult};
 

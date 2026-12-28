@@ -59,7 +59,7 @@ impl CandleRuntime {
     // done yet. this waits until the list is empty.
     /// Block until queued device work completes.
     pub fn synchronize(&self) -> Result<(), InferenceError> {
-        self.device.synchronize().map_err(runtime)
+        self.device.synchronize().map_err(candle_error)
     }
 }
 
@@ -73,6 +73,6 @@ pub fn dtype(precision: Precision) -> DType {
 }
 
 /// A candle failure as an inference runtime error.
-pub fn runtime(error: candle_core::Error) -> InferenceError {
+pub fn candle_error(error: candle_core::Error) -> InferenceError {
     InferenceError::Runtime(error.to_string())
 }

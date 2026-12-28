@@ -68,33 +68,26 @@ impl<M: DecoderModel> Driver<M> {
             )));
         }
         let mut pass = self.model.begin(batch)?;
-        for (sequence, entry) in progress.iter().enumerate() {
-            if entry.first_step {
-                self.retrieve(&mut pass, sequence, entry, RetrievalPoint::SequenceStart)?;
+        for (sequence, progress) in progress.iter().enumerate() {
+            if progress.first_step {
+                self.retrieve(&mut pass, sequence, progress, RetrievalPoint::SequenceStart)?;
             }
-            if let Some(chunk) = entry.finished_chunk {
-                self.retrieve(
-                    &mut pass,
-                    sequence,
-                    entry,
-                    RetrievalPoint::ChunkBoundary { chunk },
-                )?;
+            if let Some(chunk) = progress.finished_chunk {
+                let point = RetrievalPoint::ChunkBoundary { chunk };
+                self.retrieve(&mut pass, sequence, progress, point)?;
             }
         }
         for layer in 0..self.model.spec().layers {
-            for (sequence, entry) in progress.iter().enumerate() {
-                self.retrieve(
-                    &mut pass,
-                    sequence,
-                    entry,
-                    RetrievalPoint::LayerEntry { layer },
-                )?;
+            for (sequence, progress) in progress.iter().enumerate() {
+                let point = RetrievalPoint::LayerEntry { layer };
+                self.retrieve(&mut pass, sequence, progress, point)?;
             }
             self.model.layer(&mut pass, layer)?;
         }
         self.model.finish(pass)
     }
 
+    /// Offer the hook a place in the pass, and let it change the hidden states if it wants to.
     fn retrieve(
         &mut self,
         pass: &mut M::Pass,

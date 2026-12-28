@@ -6,9 +6,8 @@
 pub mod chat;
 pub mod stream;
 
-use piramid_core::error::InferenceError;
-
 pub use chat::{ChatMessage, ChatTemplate};
+use piramid_core::error::InferenceError;
 pub use stream::TextStream;
 
 /// Converts between text and the token ids of one model.

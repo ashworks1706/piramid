@@ -137,6 +137,11 @@ impl<P> PlannedStep<P> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Whether the step computes tokens of the sequence with an id.
+    fn contains(&self, id: u64) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
 }
 
 /// Queues sequences and plans forward steps over a page pool.
@@ -201,25 +206,25 @@ impl<P> Scheduler<P> {
         let Some(timeout) = self.limits.queue_timeout else {
             return Vec::new();
         };
-        let expired = |sequence: &Sequence<P>| {
+        let is_expired = |sequence: &Sequence<P>| {
             // only the ones that never started. somebody who got kicked out in the middle may have
             // shown text to the user already, so we dont throw that away.
             !sequence.started && now.duration_since(sequence.arrived) > timeout
         };
-        if !self.waiting.iter().any(expired) {
+        if !self.waiting.iter().any(is_expired) {
             return Vec::new();
         }
-        let mut gone = Vec::new();
+        let mut expired = Vec::new();
         let mut kept = VecDeque::with_capacity(self.waiting.len());
         for sequence in self.waiting.drain(..) {
-            if expired(&sequence) {
-                gone.push(sequence);
+            if is_expired(&sequence) {
+                expired.push(sequence);
             } else {
                 kept.push_back(sequence);
             }
         }
         self.waiting = kept;
-        gone
+        expired
     }
 
     // order matters here:
@@ -230,58 +235,65 @@ impl<P> Scheduler<P> {
     pub fn plan(&mut self) -> PlannedStep<P> {
         let mut step = PlannedStep::default();
         let mut budget = self.limits.max_batched_tokens;
+        self.plan_decodes(&mut step, &mut budget);
+        self.plan_prefills(&mut step, &mut budget);
+        self.admit_waiting(&mut step, &mut budget);
+        step
+    }
 
+    /// Add one token for every running sequence that is generating.
+    fn plan_decodes(&mut self, step: &mut PlannedStep<P>, budget: &mut usize) {
         let mut index = 0;
-        while index < self.running.len() {
-            if self.running[index].pending() != 1 || budget == 0 {
+        while index < self.running.len() && *budget > 0 {
+            if self.running[index].pending() != 1 {
                 index += 1;
                 continue;
             }
             let needed = self.running[index].tokens.len();
-            let Some(at) = self.make_room(index, needed, &mut step) else {
+            let Some(at) = self.make_room(index, needed, step) else {
                 break;
             };
-            budget -= 1;
-            index = if self.push_entry(at, 1, &mut step) {
-                at + 1
-            } else {
-                at
-            };
+            *budget -= 1;
+            // not added -> it failed and is gone, so the next one is now in the same place.
+            let was_added = self.add_to_step(at, 1, step);
+            index = if was_added { at + 1 } else { at };
         }
+    }
 
+    /// Add prompt tokens for every running sequence that is still reading its prompt.
+    fn plan_prefills(&mut self, step: &mut PlannedStep<P>, budget: &mut usize) {
         let mut index = 0;
-        while index < self.running.len() {
+        while index < self.running.len() && *budget > 0 {
             let sequence = &self.running[index];
             let pending = sequence.pending();
-            if pending <= 1
-                || budget == 0
-                || step.entries.iter().any(|error| error.id == sequence.id)
-            {
+            if pending <= 1 || step.contains(sequence.id) {
                 index += 1;
                 continue;
             }
-            let Some(count) = self.chunk(pending, budget, step.entries.is_empty()) else {
+            let Some(count) = self.prefill_tokens(pending, *budget, step.is_empty()) else {
                 index += 1;
                 continue;
             };
-            let end = sequence.computed + count;
-            let Some(at) = self.make_room(index, end, &mut step) else {
+            let needed = sequence.computed + count;
+            let Some(at) = self.make_room(index, needed, step) else {
                 index += 1;
                 continue;
             };
-            budget -= count;
-            index = if self.push_entry(at, count, &mut step) {
-                at + 1
-            } else {
-                at
-            };
+            *budget -= count;
+            let was_added = self.add_to_step(at, count, step);
+            index = if was_added { at + 1 } else { at };
         }
+    }
 
+    /// Move waiting sequences into the running batch while there is budget, space and memory.
+    fn admit_waiting(&mut self, step: &mut PlannedStep<P>, budget: &mut usize) {
         // continuous off -> nobody gets on until the bus is completely empty.
-        let admit = self.limits.continuous || self.running.is_empty();
-        while admit && budget > 0 && self.running.len() < self.limits.max_batch_size {
+        if !self.limits.continuous && !self.running.is_empty() {
+            return;
+        }
+        while *budget > 0 && self.running.len() < self.limits.max_batch_size {
             let Some(mut sequence) = self.waiting.pop_front() else {
-                break;
+                return;
             };
             let (table, cached) = self.allocator.start_sequence(&sequence.tokens);
             if !sequence.started {
@@ -289,45 +301,39 @@ impl<P> Scheduler<P> {
             }
             sequence.table = table;
             sequence.computed = cached;
-            let Some(count) = self.chunk(sequence.pending(), budget, step.entries.is_empty())
+
+            let Some(count) = self.prefill_tokens(sequence.pending(), *budget, step.is_empty())
             else {
                 self.return_to_queue(sequence);
-                break;
+                return;
             };
-            let mut table = std::mem::take(&mut sequence.table);
-            if self
-                .allocator
-                .reserve(&mut table, sequence.computed + count)
-                .is_err()
-            {
-                sequence.table = table;
+            let needed = sequence.computed + count;
+            if self.allocator.reserve(&mut sequence.table, needed).is_err() {
                 self.return_to_queue(sequence);
-                break;
+                return;
             }
-            sequence.table = table;
             self.running.push(sequence);
-            let index = self.running.len() - 1;
-            self.push_entry(index, count, &mut step);
-            budget -= count;
+            self.add_to_step(self.running.len() - 1, count, step);
+            *budget -= count;
         }
-        step
     }
 
     // how many tokens of this one do we do now? without chunking its all or nothing, except when
     // its alone, otherwise a big one would wait forever.
-    fn chunk(&self, pending: usize, budget: usize, alone: bool) -> Option<usize> {
+    /// Prompt tokens a sequence computes in this step. None when it has to wait for a later one.
+    fn prefill_tokens(&self, pending: usize, budget: usize, is_alone: bool) -> Option<usize> {
         if self.limits.chunked_prefill {
             Some(pending.min(self.limits.prefill_chunk_tokens).min(budget))
-        } else if pending <= budget || alone {
+        } else if pending <= budget || is_alone {
             Some(pending)
         } else {
             None
         }
     }
 
+    /// Release the pages of a sequence and put it at the front of the queue.
     fn return_to_queue(&mut self, mut sequence: Sequence<P>) {
-        let table = std::mem::take(&mut sequence.table);
-        self.allocator.release(table);
+        self.allocator.release(std::mem::take(&mut sequence.table));
         // we give the pages back, so everything we calculated is gone and has to be done again.
         // sounds bad, but the tokens themselves are still there, so no text gets lost, it only
         // costs time.
@@ -345,18 +351,12 @@ impl<P> Scheduler<P> {
         step: &mut PlannedStep<P>,
     ) -> Option<usize> {
         loop {
-            let mut table = std::mem::take(&mut self.running[index].table);
-            let reserved = self.allocator.reserve(&mut table, needed).is_ok();
-            self.running[index].table = table;
-            if reserved {
+            let table = &mut self.running[index].table;
+            if self.allocator.reserve(table, needed).is_ok() {
                 return Some(index);
             }
             let victim = (0..self.running.len()).rev().find(|&candidate| {
-                candidate != index
-                    && !step
-                        .entries
-                        .iter()
-                        .any(|error| error.id == self.running[candidate].id)
+                candidate != index && !step.contains(self.running[candidate].id)
             })?;
             let sequence = self.running.remove(victim);
             if victim < index {
@@ -368,7 +368,7 @@ impl<P> Scheduler<P> {
     }
 
     /// Adds count tokens of the sequence at index to the step, returning whether it was added.
-    fn push_entry(&mut self, index: usize, count: usize, step: &mut PlannedStep<P>) -> bool {
+    fn add_to_step(&mut self, index: usize, count: usize, step: &mut PlannedStep<P>) -> bool {
         let sequence = &mut self.running[index];
         let start = sequence.computed;
         let end = start + count;
@@ -426,12 +426,13 @@ impl<P> Scheduler<P> {
     // else.
     /// Removes a running or waiting sequence, releasing its pages and publishing its prefix for reuse.
     pub fn remove(&mut self, id: u64) -> Option<Sequence<P>> {
-        let mut sequence = if let Some(index) = self.running.iter().position(|s| s.id == id) {
-            self.running.remove(index)
-        } else {
-            let index = self.waiting.iter().position(|s| s.id == id)?;
-            self.waiting.remove(index)?
-        };
+        let mut sequence =
+            if let Some(index) = self.running.iter().position(|sequence| sequence.id == id) {
+                self.running.remove(index)
+            } else {
+                let index = self.waiting.iter().position(|sequence| sequence.id == id)?;
+                self.waiting.remove(index)?
+            };
         let table = std::mem::take(&mut sequence.table);
         let computed = sequence.computed.min(sequence.tokens.len());
         self.allocator

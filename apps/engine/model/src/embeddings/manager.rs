@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
+use piramid_core::config::EmbeddingConfig;
+use piramid_core::stats::EmbedMetrics;
+
 use crate::embeddings::embedder::{Embedder, EmbeddingResult};
 use crate::embeddings::providers::create_embedder;
 use crate::embeddings::retry::RetryEmbedder;
-use piramid_core::config::EmbeddingConfig;
-use piramid_core::stats::EmbedMetrics;
 
 /// Owns the embedding stack and its throughput counters.
 pub struct EmbeddingsManager {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use candle_core::{DType, Device, Tensor};
 use piramid_core::error::InferenceError;
 
-use crate::inference::backends::candle::runtime::runtime;
+use crate::inference::backends::candle::runtime::candle_error;
 
 /// Named tensors of one checkpoint, taken out one at a time as layers are built.
 #[derive(Debug)]
@@ -51,7 +51,7 @@ impl Weights {
                 tensor.dims()
             )));
         }
-        tensor.to_dtype(self.dtype).map_err(runtime)
+        tensor.to_dtype(self.dtype).map_err(candle_error)
     }
 
     /// Whether a tensor by this name is present.

@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures::stream::{self, Stream, StreamExt};
 use piramid_model::inference::batching::GenerationEvent;
-use piramid_model::inference::manager::Generation;
+use piramid_model::inference::Generation;
 
 use crate::http::ApiResult as Result;
 use crate::services::api::{

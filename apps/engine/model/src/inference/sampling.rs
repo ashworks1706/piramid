@@ -35,24 +35,13 @@ impl Sampler {
     pub fn new(config: &SamplingConfig) -> Result<Self, InferenceError> {
         config.validate().map_err(InferenceError::InvalidRequest)?;
 
-        let rng: StdRng = match config.seed {
-            Some(seed) => {
-                let mut seed_bytes = [0u8; 32];
-                seed_bytes[..8].copy_from_slice(&seed.to_le_bytes());
-                StdRng::from_seed(seed_bytes)
-            }
-            None => StdRng::try_from_rng(&mut SysRng).map_err(|_| {
-                InferenceError::InvalidRequest("Failed to initialize system RNG".to_string())
-            })?,
-        };
-
         Ok(Self {
             temperature: config.temperature,
             top_p: config.top_p,
             top_k: config.top_k,
             repetition_penalty: config.repetition_penalty,
             repetition_window: config.repetition_window,
-            rng,
+            rng: build_rng(config.seed)?,
             seen: HashSet::new(),
             candidates: Vec::new(),
             probabilities: Vec::new(),
@@ -76,73 +65,89 @@ impl Sampler {
                 .ok_or_else(|| InferenceError::Runtime("every logit is NaN".to_string()));
         }
 
+        self.collect_candidates(logits)?;
+        self.keep_top_k();
+        self.compute_probabilities();
+        self.keep_top_p();
+        Ok(self.draw())
+    }
+
+    /// Fill candidates with every finite logit, divided by the temperature.
+    fn collect_candidates(&mut self, logits: &[f32]) -> Result<(), InferenceError> {
         let temperature = f64::from(self.temperature);
-        let candidates = &mut self.candidates;
-        candidates.clear();
-        candidates.extend(
-            logits
-                .iter()
-                .enumerate()
-                .filter(|(_, logit)| logit.is_finite())
+        self.candidates.clear();
+        for (token, logit) in logits.iter().enumerate() {
+            if logit.is_finite() {
                 // temperature 0.5 -> scores 2 and 1 become 4 and 2, the gap gets bigger, the best
                 // one wins more often. temperature 2 -> 1 and 0.5, now its almost equal.
-                .map(|(token, &logit)| (token_id(token), f64::from(logit) / temperature)),
-        );
-        if candidates.is_empty() {
+                self.candidates
+                    .push((token_id(token), f64::from(*logit) / temperature));
+            }
+        }
+        if self.candidates.is_empty() {
             return Err(InferenceError::Runtime(
                 "every logit is non-finite".to_string(),
             ));
         }
-        let descending = |a: &(u32, f64), b: &(u32, f64)| b.1.total_cmp(&a.1);
-        if let Some(k) = self.top_k.filter(|&k| k < candidates.len()) {
-            // we only want the best k in front, in any order. sorting all 150000 words for that
-            // would be a waste.
-            candidates.select_nth_unstable_by(k - 1, descending);
-            candidates.truncate(k);
-        }
-        candidates.sort_unstable_by(descending);
-
-        let max = candidates[0].1;
-        let probabilities = &mut self.probabilities;
-        probabilities.clear();
-        // minus max first, because exp(800) is infinity. now the biggest is exp(0) = 1, and the
-        // result after dividing is the same.
-        probabilities.extend(candidates.iter().map(|(_, logit)| (logit - max).exp()));
-        let total: f64 = probabilities.iter().sum();
-        for probability in probabilities.iter_mut() {
-            *probability /= total;
-        }
-
-        if let Some(top_p) = self.top_p {
-            let mut cumulative = 0.0f64;
-            let mut keep = probabilities.len();
-            for (index, probability) in probabilities.iter().enumerate() {
-                cumulative += probability;
-                if cumulative >= f64::from(top_p) {
-                    keep = index + 1;
-                    break;
-                }
-            }
-            probabilities.truncate(keep);
-            let kept: f64 = probabilities.iter().sum();
-            for probability in probabilities.iter_mut() {
-                *probability /= kept;
-            }
-        }
-
-        // put all chances next to each other on a line from 0 to 1 and throw a dart. big chance =
-        // big piece = more likely to be hit.
-        let draw: f64 = self.rng.random();
-        let mut cumulative = 0.0f64;
-        for (&(token, _), probability) in candidates.iter().zip(probabilities.iter()) {
-            cumulative += probability;
-            if draw < cumulative {
-                return Ok(token);
-            }
-        }
-        Ok(candidates[probabilities.len() - 1].0)
+        Ok(())
     }
 
+    /// Drop all but the top_k best candidates and sort the rest, best first.
+    fn keep_top_k(&mut self) {
+        let descending = |a: &(u32, f64), b: &(u32, f64)| b.1.total_cmp(&a.1);
+        if let Some(k) = self.top_k.filter(|&k| k < self.candidates.len()) {
+            // we only want the best k in front, in any order. sorting all 150000 words for that
+            // would be a waste.
+            self.candidates.select_nth_unstable_by(k - 1, descending);
+            self.candidates.truncate(k);
+        }
+        self.candidates.sort_unstable_by(descending);
+    }
+
+    /// Softmax: turn the scores of the candidates into chances that add up to 1.
+    fn compute_probabilities(&mut self) {
+        let max = self.candidates[0].1;
+        self.probabilities.clear();
+        // minus max first, because exp(800) is infinity. now the biggest is exp(0) = 1, and the
+        // result after dividing is the same.
+        self.probabilities
+            .extend(self.candidates.iter().map(|(_, score)| (score - max).exp()));
+        divide_by_sum(&mut self.probabilities);
+    }
+
+    /// Keep the best candidates until their chances reach top_p, and scale those back to 1.
+    fn keep_top_p(&mut self) {
+        let Some(top_p) = self.top_p else {
+            return;
+        };
+        let mut cumulative = 0.0f64;
+        for (index, probability) in self.probabilities.iter().enumerate() {
+            cumulative += probability;
+            if cumulative >= f64::from(top_p) {
+                self.probabilities.truncate(index + 1);
+                break;
+            }
+        }
+        divide_by_sum(&mut self.probabilities);
+    }
+
+    // put all chances next to each other on a line from 0 to 1 and throw a dart. big chance = big
+    // piece = more likely to be hit.
+    /// Choose one candidate at random by its chance.
+    fn draw(&mut self) -> u32 {
+        let dart: f64 = self.rng.random();
+        let mut cumulative = 0.0f64;
+        for ((token, _), probability) in self.candidates.iter().zip(&self.probabilities) {
+            cumulative += probability;
+            if dart < cumulative {
+                return *token;
+            }
+        }
+        // rounding can leave the sum a hair under 1, so a dart at the very end hits the last one.
+        self.candidates[self.probabilities.len() - 1].0
+    }
+
+    /// Lower the logits of tokens seen in the last repetition_window tokens of the history.
     fn apply_repetition_penalty(&mut self, logits: &mut [f32], history: &[u32]) {
         if self.repetition_penalty == 1.0 || self.repetition_window == 0 {
             return;
@@ -164,6 +169,26 @@ impl Sampler {
                 }
             }
         }
+    }
+}
+
+/// A generator that repeats for the same seed, or a random one without a seed.
+fn build_rng(seed: Option<u64>) -> Result<StdRng, InferenceError> {
+    let Some(seed) = seed else {
+        return StdRng::try_from_rng(&mut SysRng).map_err(|_| {
+            InferenceError::InvalidRequest("Failed to initialize system RNG".to_string())
+        });
+    };
+    let mut seed_bytes = [0u8; 32];
+    seed_bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    Ok(StdRng::from_seed(seed_bytes))
+}
+
+/// Scale values so they add up to 1.
+fn divide_by_sum(values: &mut [f64]) {
+    let sum: f64 = values.iter().sum();
+    for value in values {
+        *value /= sum;
     }
 }
 

@@ -14,8 +14,8 @@ use piramid_core::config::SamplingConfig;
 use piramid_core::error::{Result, ServerError};
 use piramid_database::search::SearchParams;
 use piramid_model::inference::batching::Usage;
-use piramid_model::inference::manager::Generation;
 use piramid_model::inference::tokenizer::ChatMessage;
+use piramid_model::inference::Generation;
 use piramid_model::inference::InferenceManager;
 
 use crate::services::api::{

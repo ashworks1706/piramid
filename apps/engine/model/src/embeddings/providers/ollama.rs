@@ -1,13 +1,13 @@
 //! Ollama provider, for local embedding models.
 
 use async_trait::async_trait;
-use reqwest::Client;
-use serde::{Deserialize, Serialize};
-use std::time::Duration;
-
-use crate::embeddings::embedder::{Embedder, EmbeddingResponse, EmbeddingResult};
 use piramid_core::config::{EmbeddingConfig, DEFAULT_OLLAMA_BASE_URL};
 use piramid_core::error::embedding::EmbeddingError;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+
+use super::http;
+use crate::embeddings::embedder::{Embedder, EmbeddingResponse, EmbeddingResult};
 
 /// Embeds text through an Ollama server's embeddings endpoint.
 pub struct OllamaEmbedder {
@@ -25,17 +25,8 @@ impl OllamaEmbedder {
             .clone()
             .unwrap_or_else(|| DEFAULT_OLLAMA_BASE_URL.to_string());
 
-        let client = if let Some(timeout_secs) = config.timeout {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(timeout_secs))
-                .build()
-                .map_err(|error| EmbeddingError::RequestFailed(error.to_string()))?
-        } else {
-            Client::new()
-        };
-
         Ok(Self {
-            client,
+            client: http::build_client(config)?,
             model: config.model.clone(),
             base_url,
             options: config
@@ -48,40 +39,19 @@ impl OllamaEmbedder {
 #[async_trait]
 impl Embedder for OllamaEmbedder {
     async fn embed(&self, text: &str) -> EmbeddingResult<EmbeddingResponse> {
-        let request = OllamaEmbeddingRequest {
+        let body = OllamaEmbeddingRequest {
             model: self.model.clone(),
             prompt: text.to_string(),
             options: (!self.options.is_empty()).then(|| self.options.clone()),
         };
-
-        let url = format!("{}/api/embeddings", self.base_url);
-
-        let response = self
+        let request = self
             .client
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .json(&request)
-            .send()
-            .await
-            .map_err(|error| EmbeddingError::RequestFailed(error.to_string()))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_text = response
-                .text()
-                .await
-                .unwrap_or_else(|error| format!("<body unreadable: {error}>"));
-
-            return Err(EmbeddingError::ApiError(format!("{status}: {error_text}")));
-        }
-
-        let api_response: OllamaEmbeddingResponse = response
-            .json()
-            .await
-            .map_err(|error| EmbeddingError::InvalidResponse(error.to_string()))?;
+            .post(format!("{}/api/embeddings", self.base_url))
+            .json(&body);
+        let response: OllamaEmbeddingResponse = http::send_json(request, status_error).await?;
 
         Ok(EmbeddingResponse {
-            embedding: api_response.embedding,
+            embedding: response.embedding,
             tokens: None, // Ollama does not report token usage
             model: self.model.clone(),
         })
@@ -94,6 +64,11 @@ impl Embedder for OllamaEmbedder {
     fn model_name(&self) -> &str {
         &self.model
     }
+}
+
+/// The error for a response with a failure status and its body.
+fn status_error(status: reqwest::StatusCode, body: String) -> EmbeddingError {
+    EmbeddingError::ApiError(format!("{status}: {body}"))
 }
 
 #[derive(Debug, Serialize)]

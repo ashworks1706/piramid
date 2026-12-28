@@ -33,8 +33,8 @@ struct Query {
     fields(
         collection = %collection,
         request_id = request_id,
-        k = req.k,
-        batch = req.vectors.len(),
+        k = request.k,
+        batch = request.vectors.len(),
         results = tracing::field::Empty,
         elapsed_ms = tracing::field::Empty,
     )
@@ -75,9 +75,9 @@ pub fn search_vectors(
     fields(
         collection = %collection,
         request_id = request_id,
-        k = req.k,
-        min_score = req.min_score,
-        batch = req.vectors.len(),
+        k = request.k,
+        min_score = request.min_score,
+        batch = request.vectors.len(),
         results = tracing::field::Empty,
         elapsed_ms = tracing::field::Empty,
     )

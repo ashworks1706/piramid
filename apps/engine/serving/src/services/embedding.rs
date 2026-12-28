@@ -26,7 +26,7 @@ fn require_embedder(
     name = "embed",
     target = "piramid::embeddings",
     skip_all,
-    fields(collection = %collection, texts = req.texts.len())
+    fields(collection = %collection, texts = request.texts.len())
 )]
 pub async fn embed_text(
     state: &SharedState,
