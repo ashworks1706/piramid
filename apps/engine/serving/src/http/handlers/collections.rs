@@ -20,9 +20,9 @@ pub async fn list_collections(
 /// POST /api/collections: creates a collection, or opens it if it already exists.
 pub async fn create_collection(
     State(state): State<SharedState>,
-    Json(req): Json<CreateCollectionRequest>,
+    Json(request): Json<CreateCollectionRequest>,
 ) -> Result<Json<CollectionInfo>> {
-    Ok(Json(collection::create_collection(&state, req)?))
+    Ok(Json(collection::create_collection(&state, request)?))
 }
 
 /// GET /api/collections/{collection}: returns the summary of one collection.

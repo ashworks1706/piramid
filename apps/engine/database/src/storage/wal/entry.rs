@@ -1,10 +1,11 @@
 //! The operations a write-ahead log records.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use uuid::Uuid;
 
 use piramid_core::metadata::MetadataValue;
+use piramid_core::Document;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 // the entry has everything inside (vector, text, metadata), not just "document 5 changed". after
 // a crash the data file might not have it, so this line has to be enough to do it again.
@@ -51,4 +52,60 @@ pub enum WalEntry {
         /// Sequence number assigned when the entry was logged.
         seq: u64,
     },
+}
+
+// the constructors all start with seq 0. the real number comes from the log, when the entry is
+// written.
+impl WalEntry {
+    /// An entry for storing a new document.
+    pub fn insert(document: &Document) -> Self {
+        WalEntry::Insert {
+            id: document.id,
+            vector: document.vector().to_vec(),
+            text: document.text.clone(),
+            metadata: document.metadata.clone(),
+            seq: 0,
+        }
+    }
+
+    /// An entry for replacing the stored document of the same id.
+    pub fn update(document: &Document) -> Self {
+        WalEntry::Update {
+            id: document.id,
+            vector: document.vector().to_vec(),
+            text: document.text.clone(),
+            metadata: document.metadata.clone(),
+            seq: 0,
+        }
+    }
+
+    /// An entry for removing a document.
+    pub fn delete(id: Uuid) -> Self {
+        WalEntry::Delete { id, seq: 0 }
+    }
+
+    /// An entry for a checkpoint taken at timestamp, in Unix seconds.
+    pub fn checkpoint(timestamp: u64) -> Self {
+        WalEntry::Checkpoint { timestamp, seq: 0 }
+    }
+
+    /// The sequence number of the entry.
+    pub fn seq(&self) -> u64 {
+        match self {
+            WalEntry::Insert { seq, .. }
+            | WalEntry::Update { seq, .. }
+            | WalEntry::Delete { seq, .. }
+            | WalEntry::Checkpoint { seq, .. } => *seq,
+        }
+    }
+
+    /// Give the entry its place in the log.
+    pub fn set_seq(&mut self, next_seq: u64) {
+        match self {
+            WalEntry::Insert { seq, .. }
+            | WalEntry::Update { seq, .. }
+            | WalEntry::Delete { seq, .. }
+            | WalEntry::Checkpoint { seq, .. } => *seq = next_seq,
+        }
+    }
 }

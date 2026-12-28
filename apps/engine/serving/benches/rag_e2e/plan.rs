@@ -107,7 +107,7 @@ impl Plan {
         };
         let mut embedding: EmbeddingConfig =
             serde_json::from_str(&required("PIRAMID_BENCH_EMBEDDING")?)
-                .map_err(|e| format!("PIRAMID_BENCH_EMBEDDING: {e}"))?;
+                .map_err(|error| format!("PIRAMID_BENCH_EMBEDDING: {error}"))?;
         // the second arm asks the same questions again. with the cache on, it would get the
         // vectors for free and look super fast.
         embedding.cache.enabled = false;
@@ -116,7 +116,7 @@ impl Plan {
         }
         embedding
             .validate()
-            .map_err(|e| format!("PIRAMID_BENCH_EMBEDDING: {e}"))?;
+            .map_err(|error| format!("PIRAMID_BENCH_EMBEDDING: {error}"))?;
 
         let arms = lookup("PIRAMID_BENCH_ARMS")?
             .unwrap_or_else(|| DEFAULT_ARMS.to_string())
@@ -214,7 +214,7 @@ where
             value
                 .trim()
                 .parse::<T>()
-                .map_err(|e| format!("{name}: {value} is not a whole number: {e}"))
+                .map_err(|error| format!("{name}: {value} is not a whole number: {error}"))
         })
         .transpose()
 }

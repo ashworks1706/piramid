@@ -50,7 +50,8 @@ pub fn load_decoder(
     cache: Dtype,
 ) -> Result<LoadedDecoder, InferenceError> {
     let runtime = CandleRuntime::open(
-        DeviceSelection::parse(device).map_err(|e| InferenceError::Load(format!("device {e}")))?,
+        DeviceSelection::parse(device)
+            .map_err(|error| InferenceError::Load(format!("device {error}")))?,
     )?;
     let precision = weight_precision(weights, spec.stored_precision, runtime.ordinal().is_some());
     let kv_precision = cache_precision(cache, precision);

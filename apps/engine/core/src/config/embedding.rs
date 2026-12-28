@@ -115,9 +115,9 @@ impl EmbeddingConfig {
     pub fn piramid_options(&self) -> Result<PiramidEmbeddingOptions, String> {
         let fields = serde_json::Value::Object(self.request_options()?);
         let options = PiramidEmbeddingOptions::deserialize(&fields)
-            .map_err(|e| format!("startup.embedding.options: {e}"))?;
+            .map_err(|error| format!("startup.embedding.options: {error}"))?;
         DeviceSelection::parse(&options.device)
-            .map_err(|e| format!("startup.embedding.options.device: {e}"))?;
+            .map_err(|error| format!("startup.embedding.options.device: {error}"))?;
         if options.max_tokens == 0 {
             return Err("startup.embedding.options.max_tokens: must be >= 1".into());
         }

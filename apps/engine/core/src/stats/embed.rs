@@ -1,7 +1,9 @@
 //! Embedding throughput counters.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+
+use super::counter::{add, mean_ms, nanos, read};
 
 /// Running totals of embedding requests, shared across threads.
 #[derive(Default)]
@@ -37,32 +39,24 @@ impl EmbedMetrics {
         token_count: Option<u64>,
         latency: Duration,
     ) {
-        self.requests.fetch_add(request_count, Ordering::Relaxed);
-        self.texts.fetch_add(text_count, Ordering::Relaxed);
+        add(&self.requests, request_count);
+        add(&self.texts, text_count);
         if let Some(tokens) = token_count {
-            self.total_tokens.fetch_add(tokens, Ordering::Relaxed);
-            self.requests_with_tokens
-                .fetch_add(request_count, Ordering::Relaxed);
+            add(&self.total_tokens, tokens);
+            add(&self.requests_with_tokens, request_count);
         }
-        self.total_latency_ns
-            .fetch_add(latency.as_nanos() as u64, Ordering::Relaxed);
+        add(&self.total_latency_ns, nanos(latency));
     }
 
     /// Read the current totals.
     pub fn snapshot(&self) -> EmbedMetricsSnapshot {
-        let requests = self.requests.load(Ordering::Relaxed);
-        let total_latency_ns = self.total_latency_ns.load(Ordering::Relaxed);
-        let avg_latency_ms = if requests > 0 {
-            Some((total_latency_ns as f64 / requests as f64 / 1_000_000.0) as f32)
-        } else {
-            None
-        };
+        let requests = read(&self.requests);
+        let has_token_counts = read(&self.requests_with_tokens) > 0;
         EmbedMetricsSnapshot {
             requests,
-            texts: self.texts.load(Ordering::Relaxed),
-            total_tokens: (self.requests_with_tokens.load(Ordering::Relaxed) > 0)
-                .then(|| self.total_tokens.load(Ordering::Relaxed)),
-            avg_latency_ms,
+            texts: read(&self.texts),
+            total_tokens: has_token_counts.then(|| read(&self.total_tokens)),
+            avg_latency_ms: mean_ms(read(&self.total_latency_ns), requests),
         }
     }
 }

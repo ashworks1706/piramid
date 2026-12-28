@@ -154,13 +154,13 @@ fn the_metadata_store_keeps_every_entry_until_removed() {
         store.put(*id, metadata([("i", (i as i64).into())]));
     }
     assert_eq!(store.entries().len(), ids.len());
-    assert!(store.usage_bytes() > 0);
-    let full = store.usage_bytes();
+    assert!(store.memory_usage_bytes() > 0);
+    let full = store.memory_usage_bytes();
 
     store.put(ids[0], metadata([("i", (-1i64).into())]));
-    assert_eq!(store.usage_bytes(), full);
+    assert_eq!(store.memory_usage_bytes(), full);
     store.remove(&ids[1]);
-    assert!(store.usage_bytes() < full);
+    assert!(store.memory_usage_bytes() < full);
     store.remove(&ids[1]);
 
     assert_eq!(store.entries().len(), ids.len() - 1);

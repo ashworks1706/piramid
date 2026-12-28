@@ -395,6 +395,17 @@ impl InferenceConfig {
 
     /// Reject anything the build cannot honour.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_model()?;
+        self.validate_unbuilt_features()?;
+        self.batching.validate()?;
+        self.kv_cache.validate()?;
+        self.sampling
+            .validate()
+            .map_err(|error| format!("runtime.inference.sampling: {error}"))
+    }
+
+    /// Check the settings that name the model and where it runs.
+    fn validate_model(&self) -> Result<(), String> {
         if self.enabled && self.model_path.is_none() {
             return Err("runtime.inference.model_path: required when inference is enabled".into());
         }
@@ -402,7 +413,8 @@ impl InferenceConfig {
             return Err("runtime.inference.model_name: must not be empty".into());
         }
         if let Some(device) = &self.device {
-            DeviceSelection::parse(device).map_err(|e| format!("runtime.inference.device: {e}"))?;
+            DeviceSelection::parse(device)
+                .map_err(|error| format!("runtime.inference.device: {error}"))?;
         }
         if let Some(name) = &self.architecture {
             if name != "qwen2" && name != "qwen3" {
@@ -414,12 +426,11 @@ impl InferenceConfig {
         if self.max_sequence_length == 0 {
             return Err("runtime.inference.max_sequence_length: must be >= 1".into());
         }
-        if self.kv_cache.preemption == Preemption::Swap {
-            return Err(
-                "runtime.inference.kv_cache.preemption: swap is not implemented yet; use recompute"
-                    .into(),
-            );
-        }
+        Ok(())
+    }
+
+    /// Refuse a setting that is planned but that nothing reads yet.
+    fn validate_unbuilt_features(&self) -> Result<(), String> {
         let fusion_defaults = FusionConfig {
             chunk_tokens: self.fusion.chunk_tokens,
             ..FusionConfig::default()
@@ -431,6 +442,9 @@ impl InferenceConfig {
                     .into(),
             );
         }
+        if self.fusion.chunk_tokens == 0 {
+            return Err("runtime.inference.fusion.chunk_tokens: must be >= 1".into());
+        }
         if self.document_kv != DocumentKvConfig::default() {
             return Err(
                 "runtime.inference.document_kv: not implemented yet (roadmap v0.6.0), so every \
@@ -438,35 +452,49 @@ impl InferenceConfig {
                     .into(),
             );
         }
+        Ok(())
+    }
+}
 
-        if self.batching.max_batch_size == 0 {
+impl BatchingConfig {
+    /// Reject limits that would leave the scheduler nothing to plan with.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_batch_size == 0 {
             return Err("runtime.inference.batching.max_batch_size: must be >= 1".into());
         }
-        if self.batching.max_queue_depth < self.batching.max_batch_size {
+        if self.max_queue_depth < self.max_batch_size {
             return Err(
                 "runtime.inference.batching.max_queue_depth: must be >= max_batch_size".into(),
             );
         }
-        if self.kv_cache.page_size == 0 {
+        if self.max_batched_tokens == 0 {
+            return Err("runtime.inference.batching.max_batched_tokens: must be >= 1".into());
+        }
+        if self.prefill_chunk_tokens == 0 {
+            return Err("runtime.inference.batching.prefill_chunk_tokens: must be >= 1".into());
+        }
+        Ok(())
+    }
+}
+
+impl KvCacheConfig {
+    /// Reject a cache with no room in it, and a preemption that is not built yet.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.preemption == Preemption::Swap {
+            return Err(
+                "runtime.inference.kv_cache.preemption: swap is not implemented yet; use recompute"
+                    .into(),
+            );
+        }
+        if self.page_size == 0 {
             return Err("runtime.inference.kv_cache.page_size: must be >= 1".into());
         }
-        if !(0.0..=1.0).contains(&self.kv_cache.device_fraction) {
+        if !(0.0..=1.0).contains(&self.device_fraction) {
             return Err(
                 "runtime.inference.kv_cache.device_fraction: must be within 0.0..=1.0".into(),
             );
         }
-        if self.fusion.chunk_tokens == 0 {
-            return Err("runtime.inference.fusion.chunk_tokens: must be >= 1".into());
-        }
-        if self.batching.max_batched_tokens == 0 {
-            return Err("runtime.inference.batching.max_batched_tokens: must be >= 1".into());
-        }
-        if self.batching.prefill_chunk_tokens == 0 {
-            return Err("runtime.inference.batching.prefill_chunk_tokens: must be >= 1".into());
-        }
-        self.sampling
-            .validate()
-            .map_err(|e| format!("runtime.inference.sampling: {e}"))
+        Ok(())
     }
 }
 

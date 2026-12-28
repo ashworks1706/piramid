@@ -16,13 +16,10 @@ use piramid_core::config::IvfConfig;
 use piramid_core::error::{Result, SearchError};
 use piramid_hardware::compute::{DistanceKernels, Metric};
 
+use crate::resident::kmeans;
+use crate::scorer::Scorer;
 use crate::storage::centroids::Centroids;
 use crate::storage::vectors::VectorSlab;
-
-// to find out where the groups are you dont need every row, a part of them shows the same
-// picture.
-/// Rows sampled per centroid when training.
-const SAMPLE_PER_CENTROID: usize = 256;
 
 /// The list and position of a row; [Slot::NONE] for a row in no list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,14 +120,7 @@ impl Partitions {
         let list = match &self.centroids {
             None => 0,
             Some(centroids) => {
-                let mut scores = vec![0.0; centroids.nlist()];
-                self.metric.calculate_batch(
-                    vector,
-                    &centroids.data,
-                    centroids.dim,
-                    &mut scores,
-                    self.kernels,
-                )?;
+                let scores = self.centroid_scores(vector, centroids, self.kernels)?;
                 best_index(&scores)
             }
         };
@@ -163,23 +153,18 @@ impl Partitions {
         if nlist == 0 || live < nlist {
             return Err(SearchError::TooFewToTrain { nlist, live }.into());
         }
-        let sample = sample(slab, nlist);
-        let data = kmeans(
-            &sample,
-            slab.dim,
+        let data = kmeans::train(
+            &kmeans::sample_rows(slab, nlist),
             nlist,
             self.config.max_iterations,
-            self.metric,
-            self.kernels,
+            &self.scorer(slab.dim, self.kernels),
         )?;
-        self.install(
-            Centroids {
-                metric: self.metric,
-                dim: slab.dim,
-                data,
-            },
-            slab,
-        )
+        let centroids = Centroids {
+            metric: self.metric,
+            dim: slab.dim,
+            data,
+        };
+        self.install(centroids, slab)
     }
 
     /// The nprobe lists whose centroids are most similar to query, most similar first.
@@ -192,9 +177,7 @@ impl Partitions {
         let Some(centroids) = &self.centroids else {
             return Ok(vec![0]);
         };
-        let mut scores = vec![0.0; centroids.nlist()];
-        self.metric
-            .calculate_batch(query, &centroids.data, centroids.dim, &mut scores, kernels)?;
+        let scores = self.centroid_scores(query, centroids, kernels)?;
         let mut order: Vec<usize> = (0..scores.len()).collect();
         order.sort_by(|a, b| descending_nan_last(scores[*a], scores[*b]));
         order.truncate(nprobe);
@@ -212,7 +195,7 @@ impl Partitions {
     }
 
     /// Resident bytes: the centroids, the lists and the slots.
-    pub fn usage_bytes(&self) -> usize {
+    pub fn memory_usage_bytes(&self) -> usize {
         self.centroids
             .as_ref()
             .map_or(0, |centroids| centroids.data.len() * size_of::<f32>())
@@ -226,20 +209,14 @@ impl Partitions {
 
     /// Adopt centroids and regroup every live row of slab under them.
     fn install(&mut self, centroids: Centroids, slab: &VectorSlab<'_>) -> Result<()> {
-        let mut best = vec![0u32; slab.rows()];
-        let mut best_score = vec![0.0; slab.rows()];
-        nearest_centroids(
+        let nearest = kmeans::nearest_centroids(
             &centroids.data,
             slab.data,
-            slab.dim,
-            self.metric,
-            self.kernels,
-            &mut best,
-            &mut best_score,
+            &self.scorer(slab.dim, self.kernels),
         )?;
         self.lists = vec![Vec::new(); centroids.nlist()];
         self.slots.clear();
-        for (row, list) in best.iter().enumerate() {
+        for (row, list) in nearest.iter().enumerate() {
             if slab.live[row] {
                 self.push(crate::resident::ordinal_for_row(row)?, *list as usize);
             }
@@ -248,6 +225,28 @@ impl Partitions {
         Ok(())
     }
 
+    fn scorer<'k>(&self, dim: usize, kernels: &'k dyn DistanceKernels) -> Scorer<'k> {
+        Scorer {
+            metric: self.metric,
+            dim,
+            kernels,
+        }
+    }
+
+    /// How similar vector is to each centroid, in partition order.
+    fn centroid_scores(
+        &self,
+        vector: &[f32],
+        centroids: &Centroids,
+        kernels: &dyn DistanceKernels,
+    ) -> Result<Vec<f32>> {
+        let mut scores = vec![0.0; centroids.nlist()];
+        self.scorer(centroids.dim, kernels)
+            .score(vector, &centroids.data, &mut scores)?;
+        Ok(scores)
+    }
+
+    /// Append the row at ordinal to a list and remember where it is.
     fn push(&mut self, ordinal: u32, list: usize) {
         let index = ordinal as usize;
         if self.slots.len() <= index {
@@ -281,156 +280,4 @@ fn best_index(scores: &[f32]) -> usize {
         }
     }
     best
-}
-
-// every 10th row for example, and not the first ones. the first ones could all be from the same
-// document.
-/// Live rows of slab, at most nlist * SAMPLE_PER_CENTROID of them at an even stride, row-major.
-fn sample(slab: &VectorSlab<'_>, nlist: usize) -> Vec<f32> {
-    let live: Vec<usize> = (0..slab.rows()).filter(|row| slab.live[*row]).collect();
-    let cap = nlist.saturating_mul(SAMPLE_PER_CENTROID).max(1);
-    let step = live.len().div_ceil(cap).max(1);
-    let mut rows = Vec::with_capacity(live.len().div_ceil(step) * slab.dim);
-    for row in live.iter().step_by(step) {
-        rows.extend_from_slice(&slab.data[row * slab.dim..(row + 1) * slab.dim]);
-    }
-    rows
-}
-
-/// For each row of rows, the index of its most similar centroid and that similarity.
-fn nearest_centroids(
-    centroids: &[f32],
-    rows: &[f32],
-    dim: usize,
-    metric: Metric,
-    kernels: &dyn DistanceKernels,
-    best: &mut [u32],
-    best_score: &mut [f32],
-) -> Result<()> {
-    best.fill(0);
-    best_score.fill(f32::NEG_INFINITY);
-    let mut scores = vec![0.0; best.len()];
-    // looks like the wrong way around, right? you would think: for every row, go through the
-    // centroids. but there are maybe 100 centroids and 25000 rows, and our kernels are good at
-    // "one against very many". so its 100 big calls and not 25000 tiny ones.
-    for (index, centroid) in centroids.chunks_exact(dim).enumerate() {
-        metric.calculate_batch(centroid, rows, dim, &mut scores, kernels)?;
-        for ((score, best), best_score) in scores
-            .iter()
-            .zip(best.iter_mut())
-            .zip(best_score.iter_mut())
-        {
-            if *score > *best_score {
-                *best_score = *score;
-                *best = index as u32;
-            }
-        }
-    }
-    Ok(())
-}
-
-// k-means is only as good as where it starts. two starting points next to each other fight over
-// the same group, and another group gets nobody. so: take one, then always the row that is the
-// farthest from all we already have.
-/// The nlist rows chosen by farthest-first traversal from the first row: each next seed is the row
-/// least similar to every seed chosen so far.
-fn seeds(
-    rows: &[f32],
-    dim: usize,
-    nlist: usize,
-    metric: Metric,
-    kernels: &dyn DistanceKernels,
-) -> Result<Vec<f32>> {
-    let count = rows.len() / dim;
-    let mut seeds = Vec::with_capacity(nlist * dim);
-    let mut closest = vec![f32::NEG_INFINITY; count];
-    let mut scores = vec![0.0; count];
-    let mut next = 0;
-    for _ in 0..nlist {
-        let seed = &rows[next * dim..(next + 1) * dim];
-        seeds.extend_from_slice(seed);
-        metric.calculate_batch(seed, rows, dim, &mut scores, kernels)?;
-        for (closest, score) in closest.iter_mut().zip(&scores) {
-            if *score > *closest {
-                *closest = *score;
-            }
-        }
-        next = (0..count)
-            .filter(|row| !closest[*row].is_nan())
-            .min_by(|a, b| closest[*a].total_cmp(&closest[*b]))
-            .unwrap_or(0);
-    }
-    Ok(seeds)
-}
-
-// k-means is two steps in a loop:
-// 1. every row goes to its nearest centroid
-// 2. every centroid moves to the middle of its rows
-// until nobody changes the group anymore, or we had enough rounds.
-/// Lloyd's algorithm over rows from farthest-first seeds, stopping when no row changes centroid.
-/// Under cosine each centroid is normalized. A centroid that loses every row keeps its position.
-fn kmeans(
-    rows: &[f32],
-    dim: usize,
-    nlist: usize,
-    max_iterations: usize,
-    metric: Metric,
-    kernels: &dyn DistanceKernels,
-) -> Result<Vec<f32>> {
-    let count = rows.len() / dim;
-    let mut centroids = seeds(rows, dim, nlist, metric, kernels)?;
-    let mut assignment = vec![u32::MAX; count];
-    let mut next = vec![0u32; count];
-    let mut best_score = vec![0.0; count];
-    // f64, because we add thousands of numbers, and with f32 the small ones get lost when the sum
-    // is big.
-    let mut sums = vec![0.0f64; nlist * dim];
-    let mut members = vec![0usize; nlist];
-    for _ in 0..max_iterations {
-        nearest_centroids(
-            &centroids,
-            rows,
-            dim,
-            metric,
-            kernels,
-            &mut next,
-            &mut best_score,
-        )?;
-        if next == assignment {
-            break;
-        }
-        assignment.copy_from_slice(&next);
-
-        sums.fill(0.0);
-        members.fill(0);
-        for (row, list) in rows.chunks_exact(dim).zip(&assignment) {
-            let list = *list as usize;
-            members[list] += 1;
-            for (sum, value) in sums[list * dim..(list + 1) * dim].iter_mut().zip(row) {
-                *sum += f64::from(*value);
-            }
-        }
-        for (list, count) in members.iter().enumerate() {
-            if *count == 0 {
-                continue;
-            }
-            let centroid = &mut centroids[list * dim..(list + 1) * dim];
-            for (value, sum) in centroid.iter_mut().zip(&sums[list * dim..(list + 1) * dim]) {
-                *value = (*sum / *count as f64) as f32;
-            }
-            // cosine only looks at the direction. the average of many directions is shorter than
-            // 1, so pull it back to length 1.
-            if metric == Metric::Cosine {
-                let norm = centroid
-                    .iter()
-                    .map(|value| value * value)
-                    .sum::<f32>()
-                    .sqrt();
-                if norm > 0.0 {
-                    centroid.iter_mut().for_each(|value| *value /= norm);
-                }
-            }
-        }
-    }
-    Ok(centroids)
 }

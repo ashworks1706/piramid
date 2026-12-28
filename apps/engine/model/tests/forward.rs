@@ -138,8 +138,8 @@ impl RetrievalHook for Recording {
 }
 
 impl PendingRetrieval for Shift {
-    fn join(self: Box<Self>, ctx: &mut ForwardContext<'_>) -> CoreResult<()> {
-        if let HiddenState::Host(rows) = &mut ctx.hidden {
+    fn join(self: Box<Self>, context: &mut ForwardContext<'_>) -> CoreResult<()> {
+        if let HiddenState::Host(rows) = &mut context.hidden {
             for value in rows.iter_mut() {
                 *value += self.0;
             }
@@ -178,11 +178,11 @@ impl RetrievalHook for StreamIds {
 }
 
 impl PendingRetrieval for StreamIdsPending {
-    fn join(self: Box<Self>, ctx: &mut ForwardContext<'_>) -> CoreResult<()> {
+    fn join(self: Box<Self>, context: &mut ForwardContext<'_>) -> CoreResult<()> {
         self.seen
             .lock()
             .unwrap()
-            .push((self.launched, ctx.stream.map(|stream| stream.id())));
+            .push((self.launched, context.stream.map(|stream| stream.id())));
         Ok(())
     }
 }

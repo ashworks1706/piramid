@@ -7,19 +7,17 @@
 
 use std::collections::HashMap;
 use std::fs;
-use {
-    piramid_core::config::CollectionConfig,
-    piramid_core::metadata::metadata,
-    piramid_core::metadata::{Filter, Metadata},
-    piramid_core::Document,
-    piramid_database::resident::VectorStore,
-    piramid_database::search::{SearchParams, SearchTarget},
-    piramid_database::storage::{HashMapVectorReader, SidecarManager, VectorReader},
-    piramid_database::{Collection, CollectionOpenOptions, ResidentManager},
-    piramid_hardware::compute::strategies::for_mode,
-    piramid_hardware::compute::{ExecutionMode, Metric},
-    uuid::Uuid,
-};
+
+use piramid_core::config::CollectionConfig;
+use piramid_core::metadata::{metadata, Filter, Metadata};
+use piramid_core::Document;
+use piramid_database::resident::VectorStore;
+use piramid_database::search::{SearchParams, SearchTarget};
+use piramid_database::storage::{HashMapVectorReader, SidecarManager, VectorReader};
+use piramid_database::{Collection, CollectionOpenOptions, ResidentManager};
+use piramid_hardware::compute::strategies::for_mode;
+use piramid_hardware::compute::{ExecutionMode, Metric};
+use uuid::Uuid;
 
 fn cleanup(path: &str) {
     let _ = fs::create_dir_all(env!("CARGO_TARGET_TMPDIR"));
@@ -135,7 +133,7 @@ fn a_search_by_another_metric_than_the_collection_is_refused() {
     assert_eq!(error.kind(), ErrorKind::BadRequest);
 
     let error = collection
-        .search_batch_with(
+        .search_batch(
             &[vec![1.0, 0.0]],
             1,
             Metric::Euclidean,
@@ -179,7 +177,7 @@ fn a_zero_vector_is_refused_by_a_cosine_collection() {
     );
     assert_eq!(
         collection
-            .search_batch_with(
+            .search_batch(
                 &[vec![1.0, 0.0], vec![0.0, 0.0]],
                 1,
                 Metric::Cosine,

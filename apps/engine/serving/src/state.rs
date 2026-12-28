@@ -171,7 +171,7 @@ impl AppState {
     /// Re-reads config from the boot source and applies its runtime block to open collections.
     pub fn reload_config(&self) -> Result<Config> {
         let new_cfg = piramid_core::config::loader::load_from(&self.config_source)
-            .map_err(|e| ServerError::InvalidRequest(e.to_string()))?;
+            .map_err(|error| ServerError::InvalidRequest(error.to_string()))?;
         if new_cfg.startup != self.booted_with {
             return Err(ServerError::InvalidRequest(
                 "the startup block changed; those settings are applied at boot, so this needs a restart"

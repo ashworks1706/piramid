@@ -51,9 +51,7 @@ device_elements!(u8, i8, u16, i16, u32, i32, u64, i64, f32, f64);
 impl<T: DeviceElement> DeviceBuffer<T> {
     /// Allocate the given number of elements on a device. The contents are unspecified.
     pub fn alloc(device: &Device, len: usize) -> GpuResult<Self> {
-        let size_bytes = len
-            .checked_mul(std::mem::size_of::<T>())
-            .ok_or_else(|| GpuError::Allocation(format!("{len} elements overflow usize")))?;
+        let size_bytes = size_bytes_of::<T>(len)?;
         let handle = device.runtime().allocate(size_bytes)?;
         Ok(Self {
             device: device.clone(),
@@ -73,9 +71,7 @@ impl<T: DeviceElement> DeviceBuffer<T> {
 
     /// Name len elements of device memory at ptr, owned and kept alive by another runtime.
     pub fn borrowed(device: &Device, ptr: u64, len: usize) -> GpuResult<Self> {
-        let size_bytes = len
-            .checked_mul(std::mem::size_of::<T>())
-            .ok_or_else(|| GpuError::Allocation(format!("{len} elements overflow usize")))?;
+        let size_bytes = size_bytes_of::<T>(len)?;
         Ok(Self {
             device: device.clone(),
             handle: DeviceAllocation { ptr, size_bytes },
@@ -87,7 +83,7 @@ impl<T: DeviceElement> DeviceBuffer<T> {
 
     /// Copy a host slice of exactly len elements into this buffer.
     pub fn copy_from_host(&mut self, src: &[T], stream: &Stream) -> GpuResult<()> {
-        self.check_len(src.len())?;
+        self.validate_len(src.len())?;
         self.device
             .runtime()
             .copy_to_device(&self.handle, as_bytes(src), stream.id())
@@ -95,7 +91,7 @@ impl<T: DeviceElement> DeviceBuffer<T> {
 
     /// Copy the contents of this buffer into a host slice of exactly len elements.
     pub fn copy_to_host(&self, dst: &mut [T], stream: &Stream) -> GpuResult<()> {
-        self.check_len(dst.len())?;
+        self.validate_len(dst.len())?;
         self.device
             .runtime()
             .copy_to_host(&self.handle, as_bytes_mut(dst), stream.id())
@@ -108,7 +104,7 @@ impl<T: DeviceElement> DeviceBuffer<T> {
         Ok(out)
     }
 
-    fn check_len(&self, host_len: usize) -> GpuResult<()> {
+    fn validate_len(&self, host_len: usize) -> GpuResult<()> {
         if host_len == self.len {
             Ok(())
         } else {
@@ -152,6 +148,12 @@ impl<T> Drop for DeviceBuffer<T> {
     }
 }
 
+/// Bytes that len elements take.
+fn size_bytes_of<T>(len: usize) -> GpuResult<usize> {
+    len.checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| GpuError::Allocation(format!("{len} elements overflow usize")))
+}
+
 /// Reinterpret a typed slice as bytes for transfer.
 #[allow(unsafe_code)]
 fn as_bytes<T: DeviceElement>(src: &[T]) -> &[u8] {
@@ -162,7 +164,7 @@ fn as_bytes<T: DeviceElement>(src: &[T]) -> &[u8] {
 /// Reinterpret a typed slice as mutable bytes for transfer.
 #[allow(unsafe_code)]
 fn as_bytes_mut<T: DeviceElement>(dst: &mut [T]) -> &mut [u8] {
-    let size = std::mem::size_of_val(dst);
+    let size_bytes = std::mem::size_of_val(dst);
     // SAFETY: T allows any byte pattern and dst is exclusively borrowed for this length.
-    unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), size) }
+    unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), size_bytes) }
 }

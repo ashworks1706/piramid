@@ -62,8 +62,8 @@ async fn retry_succeeds_after_failures() {
         },
     );
 
-    let res = retry.embed("hello").await;
-    assert!(res.is_ok());
+    let response = retry.embed("hello").await;
+    assert!(response.is_ok());
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
@@ -79,6 +79,6 @@ async fn retry_exhausts_and_errors() {
         },
     );
 
-    let res = retry.embed("hello").await;
-    assert!(res.is_err());
+    let response = retry.embed("hello").await;
+    assert!(response.is_err());
 }

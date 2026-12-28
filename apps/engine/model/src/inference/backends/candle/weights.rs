@@ -24,9 +24,9 @@ impl Weights {
         let mut tensors = HashMap::new();
         for shard in shards(dir)? {
             let bytes = std::fs::read(&shard)
-                .map_err(|e| InferenceError::Load(format!("{}: {e}", shard.display())))?;
+                .map_err(|error| InferenceError::Load(format!("{}: {error}", shard.display())))?;
             let loaded = candle_core::safetensors::load_buffer(&bytes, device)
-                .map_err(|e| InferenceError::Load(format!("{}: {e}", shard.display())))?;
+                .map_err(|error| InferenceError::Load(format!("{}: {error}", shard.display())))?;
             tensors.extend(loaded);
         }
         Ok(Self { tensors, dtype })
@@ -76,14 +76,14 @@ fn shards(dir: &Path) -> Result<Vec<PathBuf>, InferenceError> {
     // names point to the same file, so sort + dedup, otherwise we would load it hundreds of
     // times.
     let index = dir.join("model.safetensors.index.json");
-    let text = std::fs::read_to_string(&index).map_err(|e| {
+    let text = std::fs::read_to_string(&index).map_err(|error| {
         InferenceError::Load(format!(
-            "{} holds neither model.safetensors nor a readable model.safetensors.index.json: {e}",
+            "{} holds neither model.safetensors nor a readable model.safetensors.index.json: {error}",
             dir.display()
         ))
     })?;
     let json: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| InferenceError::Load(format!("{}: {e}", index.display())))?;
+        .map_err(|error| InferenceError::Load(format!("{}: {error}", index.display())))?;
     let map = json
         .get("weight_map")
         .and_then(serde_json::Value::as_object)

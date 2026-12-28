@@ -63,18 +63,18 @@ impl Embedder for RetryEmbedder {
         loop {
             match self.inner.embed(text).await {
                 Ok(result) => return Ok(result),
-                Err(e) => {
+                Err(error) => {
                     attempts += 1;
 
-                    if !is_retryable_error(&e) || attempts > self.max_retries {
-                        return Err(e);
+                    if !is_retryable_error(&error) || attempts > self.max_retries {
+                        return Err(error);
                     }
 
                     tracing::warn!(
                         attempt = attempts,
                         max_retries = self.max_retries,
                         delay_ms,
-                        error = %e,
+                        error = %error,
                         "embedding_request_retrying"
                     );
 

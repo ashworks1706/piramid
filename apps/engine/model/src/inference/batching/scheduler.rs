@@ -253,7 +253,10 @@ impl<P> Scheduler<P> {
         while index < self.running.len() {
             let sequence = &self.running[index];
             let pending = sequence.pending();
-            if pending <= 1 || budget == 0 || step.entries.iter().any(|e| e.id == sequence.id) {
+            if pending <= 1
+                || budget == 0
+                || step.entries.iter().any(|error| error.id == sequence.id)
+            {
                 index += 1;
                 continue;
             }
@@ -353,7 +356,7 @@ impl<P> Scheduler<P> {
                     && !step
                         .entries
                         .iter()
-                        .any(|e| e.id == self.running[candidate].id)
+                        .any(|error| error.id == self.running[candidate].id)
             })?;
             let sequence = self.running.remove(victim);
             if victim < index {

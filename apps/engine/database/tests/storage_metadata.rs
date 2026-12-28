@@ -5,9 +5,10 @@
 )]
 //! The collection manifest and the offset index on disk.
 
-use piramid_database::storage::CollectionMetadata;
 use std::thread;
 use std::time::Duration;
+
+use piramid_database::storage::CollectionMetadata;
 
 #[test]
 fn metadata_new_and_dimensions() {

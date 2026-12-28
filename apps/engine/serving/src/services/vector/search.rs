@@ -43,7 +43,7 @@ pub fn search_vectors(
     state: &SharedState,
     collection: String,
     request_id: &str,
-    req: SearchRequest,
+    request: SearchRequest,
 ) -> Result<SearchResponse> {
     let SearchRequest {
         vectors,
@@ -51,7 +51,7 @@ pub fn search_vectors(
         metric,
         filter,
         nprobe,
-    } = req;
+    } = request;
     run(
         state,
         &collection,
@@ -86,7 +86,7 @@ pub fn range_search_vectors(
     state: &SharedState,
     collection: String,
     request_id: &str,
-    req: RangeSearchRequest,
+    request: RangeSearchRequest,
 ) -> Result<SearchResponse> {
     let RangeSearchRequest {
         vectors,
@@ -95,7 +95,7 @@ pub fn range_search_vectors(
         metric,
         filter,
         nprobe,
-    } = req;
+    } = request;
     run(
         state,
         &collection,
@@ -159,7 +159,7 @@ fn run(
     };
 
     let start = Instant::now();
-    let batch_results = collection_guard.search_batch_with(&vectors, k, metric, params)?;
+    let batch_results = collection_guard.search_batch(&vectors, k, metric, params)?;
     let duration = start.elapsed();
 
     if duration.as_millis() > state.slow_query_ms() {

@@ -38,7 +38,7 @@ pub fn run(config: &Config, profile: Profile, root: PathBuf) -> std::io::Result<
                     None => format!("v{}", version.version),
                 };
             }
-            Err(e) => app.notice = Some(format!("server version unknown: {e}")),
+            Err(error) => app.notice = Some(format!("server version unknown: {error}")),
         }
 
         tokio::spawn(health::poll(
@@ -64,7 +64,7 @@ pub fn run(config: &Config, profile: Profile, root: PathBuf) -> std::io::Result<
         };
         let outcome = match outcome {
             Ok(()) => drive(&mut terminal, &mut app, &mut rx, &tx, &mut input).await,
-            Err(e) => Err(e),
+            Err(error) => Err(error),
         };
         app.shutdown();
         ratatui::restore();
@@ -194,7 +194,7 @@ async fn keys(tx: UnboundedSender<Event>) {
             Ok(TermEvent::Resize(_, _)) => Event::Resize,
             Ok(_) => continue,
             // A lost keyboard is reported and shuts the console down.
-            Err(e) => Event::InputLost(e.to_string()),
+            Err(error) => Event::InputLost(error.to_string()),
         };
         if tx.send(mapped).is_err() {
             return;
@@ -220,7 +220,7 @@ fn fetch_config(app: &mut App, tx: &UnboundedSender<Event>) {
     let client = app.collections.client.clone();
     let tx = tx.clone();
     tokio::spawn(async move {
-        let rendered = client.config().await.map_err(|e| e.to_string());
+        let rendered = client.config().await.map_err(|error| error.to_string());
         let _ = tx.send(Event::Config(rendered));
     });
 }
@@ -234,7 +234,7 @@ fn act(client: Client, tx: UnboundedSender<Event>, pending: Pending) {
                 Ok(compacted) => Ok(crate::console::collections::compacted_line(
                     collection, &compacted,
                 )),
-                Err(e) => Err(format!("{name} failed: {e}")),
+                Err(error) => Err(format!("{name} failed: {error}")),
             },
         };
         let _ = tx.send(Event::Acted(outcome));

@@ -72,7 +72,7 @@ trait Context<T> {
 
 impl<T, E: Display> Context<T> for Result<T, E> {
     fn context(self, what: &str) -> Result<T, Failure> {
-        self.map_err(|e| Failure(format!("{what}: {e}")))
+        self.map_err(|error| Failure(format!("{what}: {error}")))
     }
 }
 

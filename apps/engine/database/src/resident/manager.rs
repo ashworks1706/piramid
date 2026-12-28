@@ -1,12 +1,13 @@
-//! The resident state domain entry.
+//! What a collection keeps in memory: vectors, metadata and partitions, changed together.
 
 use std::collections::HashMap;
 
-use super::{MetadataStore, Partitions, VectorStore};
-use crate::storage::vectors::VectorReader;
-use piramid_core::error::Result;
+use piramid_core::error::{Result, SearchError};
 use piramid_core::metadata::Metadata;
 use uuid::Uuid;
+
+use super::{MetadataStore, Partitions, VectorStore};
+use crate::storage::vectors::{VectorReader, VectorSlab};
 
 // vector, metadata and partition of a document belong together. so everybody goes through here,
 // and it can never happen that the vector is gone but its row is still in a partition.
@@ -14,7 +15,7 @@ use uuid::Uuid;
 /// and the [Partitions] of its rows when the collection has an ivf index.
 #[derive(Default)]
 pub struct ResidentManager {
-    store: VectorStore,
+    vectors: VectorStore,
     metadata: MetadataStore,
     partitions: Option<Partitions>,
 }
@@ -35,7 +36,7 @@ impl ResidentManager {
 
     /// The resident vector store, as a [VectorReader].
     pub fn vector_reader(&self) -> &dyn VectorReader {
-        &self.store
+        &self.vectors
     }
 
     /// The metadata of every live document, keyed by id.
@@ -55,7 +56,7 @@ impl ResidentManager {
 
     /// Insert or replace the resident vector for id, and place its row in a partition.
     pub fn put_vector(&mut self, id: Uuid, vector: &[f32]) -> Result<()> {
-        let ordinal = self.store.put(id, vector)?;
+        let ordinal = self.vectors.put(id, vector)?;
         if let Some(partitions) = &mut self.partitions {
             partitions.assign(ordinal, vector)?;
         }
@@ -69,7 +70,7 @@ impl ResidentManager {
 
     /// Drop the vector, the metadata and the partition entry of id.
     pub fn remove(&mut self, id: &Uuid) {
-        if let Some(ordinal) = self.store.remove(id) {
+        if let Some(ordinal) = self.vectors.remove(id) {
             if let Some(partitions) = &mut self.partitions {
                 partitions.remove(ordinal);
             }
@@ -81,28 +82,31 @@ impl ResidentManager {
     pub fn ivf_due(&self) -> bool {
         self.partitions
             .as_ref()
-            .is_some_and(|partitions| partitions.due(VectorReader::len(&self.store)))
+            .is_some_and(|partitions| partitions.due(self.vectors.len()))
     }
 
     /// Train the partitions over every live row, with the nlist the ivf settings give the live
     /// count. Does nothing for a collection with an exact index.
     pub fn train_ivf(&mut self) -> Result<()> {
-        let live = VectorReader::len(&self.store);
+        let live = self.vectors.len();
         let Some(partitions) = &mut self.partitions else {
             return Ok(());
         };
         let nlist = partitions.config().nlist_for(live);
-        let Some(slab) = self.store.as_slab() else {
-            return Err(piramid_core::error::SearchError::TooFewToTrain { nlist, live }.into());
+        let Some(slab) = self.vectors.as_slab() else {
+            return Err(SearchError::TooFewToTrain { nlist, live }.into());
         };
         partitions.train(&slab, nlist)
     }
 
     /// Approximate bytes held by the vector store, the metadata store and the partitions.
     pub fn memory_usage_bytes(&self) -> usize {
-        self.store.usage_bytes()
-            + self.metadata.usage_bytes()
-            + self.partitions.as_ref().map_or(0, Partitions::usage_bytes)
+        self.vectors.memory_usage_bytes()
+            + self.metadata.memory_usage_bytes()
+            + self
+                .partitions
+                .as_ref()
+                .map_or(0, Partitions::memory_usage_bytes)
     }
 }
 
@@ -111,26 +115,26 @@ impl ResidentManager {
 /// Forwards every method of the trait to the store.
 impl VectorReader for ResidentManager {
     fn get(&self, id: &Uuid) -> Option<&[f32]> {
-        self.store.get(id)
+        self.vectors.get(id)
     }
 
     fn iter<'a>(&'a self) -> Box<dyn Iterator<Item = (Uuid, &'a [f32])> + 'a> {
-        self.store.iter()
+        self.vectors.iter()
     }
 
     fn len(&self) -> usize {
-        VectorReader::len(&self.store)
+        self.vectors.len()
     }
 
     fn dim(&self) -> Option<usize> {
-        VectorReader::dim(&self.store)
+        VectorReader::dim(&self.vectors)
     }
 
-    fn as_slab(&self) -> Option<crate::storage::vectors::VectorSlab<'_>> {
-        self.store.as_slab()
+    fn as_slab(&self) -> Option<VectorSlab<'_>> {
+        self.vectors.as_slab()
     }
 
     fn gather_into(&self, ids: &[Uuid], out: &mut [f32]) -> Option<()> {
-        self.store.gather_into(ids, out)
+        self.vectors.gather_into(ids, out)
     }
 }

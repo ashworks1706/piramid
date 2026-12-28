@@ -25,16 +25,16 @@ pub struct CudaRuntime {
 // uses it too. thats why a memory address from candle also works here.
 /// Open the device at an ordinal, retaining its primary context.
 pub fn open(ordinal: usize) -> GpuResult<Device> {
-    let context = CudaContext::new(ordinal).map_err(|e| unavailable(ordinal, &e))?;
-    let name = context.name().map_err(runtime)?;
-    let (major, minor) = context.compute_capability().map_err(runtime)?;
-    let total = context.total_mem().map_err(runtime)?;
+    let context = CudaContext::new(ordinal).map_err(|error| unavailable_error(ordinal, &error))?;
+    let name = context.name().map_err(runtime_error)?;
+    let (major, minor) = context.compute_capability().map_err(runtime_error)?;
+    let total = context.total_mem().map_err(runtime_error)?;
     let capabilities = DeviceCapabilities {
         name,
         ordinal,
         compute_capability: (
-            u32::try_from(major).map_err(runtime)?,
-            u32::try_from(minor).map_err(runtime)?,
+            u32::try_from(major).map_err(runtime_error)?,
+            u32::try_from(minor).map_err(runtime_error)?,
         ),
         total_memory_bytes: total as u64,
     };
@@ -48,13 +48,15 @@ pub fn open(ordinal: usize) -> GpuResult<Device> {
     })))
 }
 
-fn unavailable(ordinal: usize, error: &dyn std::fmt::Display) -> GpuError {
+/// The device could not be opened at all.
+fn unavailable_error(ordinal: usize, error: &dyn std::fmt::Display) -> GpuError {
     GpuError::Unavailable(format!(
         "CUDA device {ordinal} could not be opened: {error}"
     ))
 }
 
-fn runtime(error: impl std::fmt::Display) -> GpuError {
+/// The driver refused something on a device that is open.
+fn runtime_error(error: impl std::fmt::Display) -> GpuError {
     GpuError::Runtime(error.to_string())
 }
 
@@ -69,7 +71,7 @@ impl CudaRuntime {
     // cuda remembers per cpu thread which gpu it talks to. a request can land on any thread, so
     // say it again before every call.
     fn bind(&self) -> GpuResult<()> {
-        self.context.bind_to_thread().map_err(runtime)
+        self.context.bind_to_thread().map_err(runtime_error)
     }
 }
 
@@ -83,12 +85,12 @@ impl DeviceRuntime for CudaRuntime {
     }
 
     fn available_memory_bytes(&self) -> GpuResult<u64> {
-        let (free, _total) = self.context.mem_get_info().map_err(runtime)?;
+        let (free, _total) = self.context.mem_get_info().map_err(runtime_error)?;
         Ok(free as u64)
     }
 
     fn synchronize(&self) -> GpuResult<()> {
-        self.context.synchronize().map_err(runtime)
+        self.context.synchronize().map_err(runtime_error)
     }
 
     #[allow(unsafe_code)]
@@ -99,7 +101,7 @@ impl DeviceRuntime for CudaRuntime {
         }
         // SAFETY: the context is bound to this thread and free releases the returned address later.
         let ptr = unsafe { result::malloc_sync(size_bytes) }
-            .map_err(|e| GpuError::Allocation(format!("{size_bytes} bytes: {e}")))?;
+            .map_err(|error| GpuError::Allocation(format!("{size_bytes} bytes: {error}")))?;
         Ok(DeviceAllocation { ptr, size_bytes })
     }
 
@@ -113,7 +115,7 @@ impl DeviceRuntime for CudaRuntime {
         // it, then free.
         self.synchronize()?;
         // SAFETY: the address came from allocate on this context and every stream is done with it.
-        unsafe { result::free_sync(allocation.ptr) }.map_err(runtime)
+        unsafe { result::free_sync(allocation.ptr) }.map_err(runtime_error)
     }
 
     #[allow(unsafe_code)]
@@ -132,8 +134,8 @@ impl DeviceRuntime for CudaRuntime {
         self.bind()?;
         // SAFETY: dst is a live device region of at least src.len() bytes on this context.
         unsafe { result::memcpy_htod_async(dst.ptr, src, stream.cu_stream()) }
-            .map_err(|e| GpuError::Transfer(e.to_string()))?;
-        stream.synchronize().map_err(runtime)
+            .map_err(|error| GpuError::Transfer(error.to_string()))?;
+        stream.synchronize().map_err(runtime_error)
     }
 
     #[allow(unsafe_code)]
@@ -152,12 +154,12 @@ impl DeviceRuntime for CudaRuntime {
         self.bind()?;
         // SAFETY: src is a live device region of at least dst.len() bytes on this context.
         unsafe { result::memcpy_dtoh_async(dst, src.ptr, stream.cu_stream()) }
-            .map_err(|e| GpuError::Transfer(e.to_string()))?;
-        stream.synchronize().map_err(runtime)
+            .map_err(|error| GpuError::Transfer(error.to_string()))?;
+        stream.synchronize().map_err(runtime_error)
     }
 
     fn create_stream(&self) -> GpuResult<u64> {
-        let stream = self.context.new_stream().map_err(runtime)?;
+        let stream = self.context.new_stream().map_err(runtime_error)?;
         let mut streams = self.streams.write();
         streams.push(stream);
         Ok((streams.len() - 1) as u64)
@@ -166,7 +168,7 @@ impl DeviceRuntime for CudaRuntime {
     fn synchronize_stream(&self, stream: u64) -> GpuResult<()> {
         let stream = self.stream(stream)?;
         self.bind()?;
-        stream.synchronize().map_err(runtime)
+        stream.synchronize().map_err(runtime_error)
     }
 
     fn compile_module(&self, source: &str, functions: &[&'static str]) -> GpuResult<u64> {
@@ -175,21 +177,21 @@ impl DeviceRuntime for CudaRuntime {
             ..Default::default()
         };
         let ptx = compile_ptx_with_opts(source, options)
-            .map_err(|e| GpuError::ModuleLoad(format!("nvrtc: {e}")))?;
+            .map_err(|error| GpuError::ModuleLoad(format!("nvrtc: {error}")))?;
         self.bind()?;
         let module = self
             .context
             .load_module(ptx)
-            .map_err(|e| GpuError::ModuleLoad(e.to_string()))?;
-        let mut loaded = HashMap::with_capacity(functions.len());
+            .map_err(|error| GpuError::ModuleLoad(error.to_string()))?;
+        let mut loaded_functions = HashMap::with_capacity(functions.len());
         for &function in functions {
-            let handle = module
+            let loaded_function = module
                 .load_function(function)
-                .map_err(|e| GpuError::ModuleLoad(format!("{function}: {e}")))?;
-            loaded.insert(function, handle);
+                .map_err(|error| GpuError::ModuleLoad(format!("{function}: {error}")))?;
+            loaded_functions.insert(function, loaded_function);
         }
         let mut modules = self.modules.write();
-        modules.push(loaded);
+        modules.push(loaded_functions);
         Ok((modules.len() - 1) as u64)
     }
 
@@ -204,7 +206,7 @@ impl DeviceRuntime for CudaRuntime {
     ) -> GpuResult<()> {
         let stream = self.stream(stream)?;
         let modules = self.modules.read();
-        let func = usize::try_from(module)
+        let loaded_function = usize::try_from(module)
             .ok()
             .and_then(|index| modules.get(index))
             .and_then(|functions| functions.get(function))
@@ -213,7 +215,7 @@ impl DeviceRuntime for CudaRuntime {
             })?;
 
         self.bind()?;
-        let mut builder = stream.launch_builder(func);
+        let mut builder = stream.launch_builder(loaded_function);
         for arg in args {
             match arg {
                 KernelArg::Pointer(value) | KernelArg::U64(value) => builder.arg(value),
@@ -227,9 +229,9 @@ impl DeviceRuntime for CudaRuntime {
             block_dim: config.block,
             shared_mem_bytes: config.shared_memory_bytes,
         };
-        // SAFETY: func loaded from a module on this context; pointer args name live device memory.
+        // SAFETY: loaded_function comes from a module on this context; pointer args name live device memory.
         unsafe { builder.launch(config) }
             .map(|_| ())
-            .map_err(|e| GpuError::Launch(format!("{function}: {e}")))
+            .map_err(|error| GpuError::Launch(format!("{function}: {error}")))
     }
 }

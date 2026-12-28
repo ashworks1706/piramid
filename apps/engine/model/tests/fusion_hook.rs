@@ -35,9 +35,9 @@ impl RetrievalHook for AddOne {
 }
 
 impl PendingRetrieval for AddOnePending {
-    fn join(self: Box<Self>, ctx: &mut ForwardContext<'_>) -> Result<()> {
-        assert_eq!(self.launched_at, ctx.point);
-        match &mut ctx.hidden {
+    fn join(self: Box<Self>, context: &mut ForwardContext<'_>) -> Result<()> {
+        assert_eq!(self.launched_at, context.point);
+        match &mut context.hidden {
             HiddenState::Host(state) => {
                 for slot in state.iter_mut() {
                     *slot += 1.0;
@@ -63,13 +63,13 @@ fn a_hook_launches_then_fuses_on_join() {
     };
     let pending = hook.launch(&request).unwrap();
 
-    let mut ctx = ForwardContext {
+    let mut context = ForwardContext {
         point: RetrievalPoint::SequenceStart,
         hidden_dim: hidden.len(),
         hidden: HiddenState::Host(&mut hidden),
         stream: None,
     };
-    pending.join(&mut ctx).unwrap();
+    pending.join(&mut context).unwrap();
 
     assert_eq!(hidden, vec![1.0; 4]);
 }
@@ -98,13 +98,13 @@ fn the_noop_hook_leaves_the_pass_untouched() {
         })
         .unwrap();
 
-    let mut ctx = ForwardContext {
+    let mut context = ForwardContext {
         point: RetrievalPoint::SequenceStart,
         hidden_dim: hidden.len(),
         hidden: HiddenState::Host(&mut hidden),
         stream: None,
     };
-    pending.join(&mut ctx).unwrap();
+    pending.join(&mut context).unwrap();
 
     assert_eq!(hidden, vec![0.5; 3]);
 }

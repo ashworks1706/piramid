@@ -4,46 +4,46 @@
 // the start and throw it away. now the os has it in memory, and the first real query is not the
 // unlucky one.
 
-use memmap2::MmapMut;
-use piramid_core::error::Result;
 use std::fs;
 use std::io::{BufReader, Read};
+
+use memmap2::MmapMut;
+use piramid_core::error::Result;
+
+/// Bytes read per call when warming a file.
+const READ_BYTES: usize = 4 * 1024 * 1024;
+
+/// Bytes the operating system loads at once.
+const PAGE_BYTES: usize = 4096;
 
 /// Reads a file front to back so its pages are resident before first use.
 pub fn warm_file(path: &str) -> Result<()> {
     let file = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
     };
     let mut reader = BufReader::new(file);
-    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut buffer = vec![0u8; READ_BYTES];
     loop {
-        let read = reader.read(&mut buf)?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
-        std::hint::black_box(&buf[..read]);
+        std::hint::black_box(&buffer[..read]);
     }
     Ok(())
 }
 
 /// Touch each page of the mmap to fault it into memory.
 pub(crate) fn warm_mmap(mmap: &MmapMut) {
-    let len = mmap.len();
-    if len == 0 {
-        return;
-    }
-    const PAGE: usize = 4096;
-    let mut offset: usize = 0;
-    while offset < len {
-        // one byte per page is enough, the os always loads the whole 4 KB page. and black_box is
-        // there so the compiler doesnt say "you never use this" and removes the read.
-        let byte = mmap[offset];
-        std::hint::black_box(byte);
-        offset = offset.saturating_add(PAGE);
+    // one byte per page is enough, the os always loads the whole 4 KB page. and black_box is
+    // there so the compiler doesnt say "you never use this" and removes the read.
+    for offset in (0..mmap.len()).step_by(PAGE_BYTES) {
+        std::hint::black_box(mmap[offset]);
     }
     // The stride can skip the tail page.
-    let last = mmap[len - 1];
-    std::hint::black_box(last);
+    if let Some(last) = mmap.last() {
+        std::hint::black_box(*last);
+    }
 }

@@ -371,7 +371,7 @@ fn start(
                 // reserve before loading. better to hear "doesnt fit" now than crash with out of
                 // memory in the middle.
                 .reserve(MemoryPool::Weights, bytes)
-                .map_err(|e| InferenceError::Load(format!("model weights: {e}")))?,
+                .map_err(|error| InferenceError::Load(format!("model weights: {error}")))?,
         );
     }
     let loaded = load_decoder(dir, spec, device, config.dtype, config.kv_cache.dtype)?;
@@ -395,7 +395,7 @@ fn start(
         reservations.push(
             gpu.budget()
                 .reserve(MemoryPool::KvCache, bytes)
-                .map_err(|e| InferenceError::Load(format!("key/value cache: {e}")))?,
+                .map_err(|error| InferenceError::Load(format!("key/value cache: {error}")))?,
         );
     }
     model.allocate_cache(blocks * page_size)?;
@@ -452,7 +452,7 @@ fn start(
         // thread back to the others.
         .name("piramid-inference".to_string())
         .spawn(move || worker::run(driver, scheduler, context, receiver))
-        .map_err(|e| InferenceError::Load(format!("inference thread: {e}")))?;
+        .map_err(|error| InferenceError::Load(format!("inference thread: {error}")))?;
     Ok(Started {
         architecture,
         tokenizer,
@@ -503,7 +503,7 @@ fn kv_budget(
             let free = gpu
                 .device()
                 .available_memory_bytes()
-                .map_err(|e| InferenceError::Load(format!("free device memory: {e}")))?;
+                .map_err(|error| InferenceError::Load(format!("free device memory: {error}")))?;
             let share = (free as f64 * f64::from(cache.device_fraction)) as u64;
             let pool = gpu
                 .budget()

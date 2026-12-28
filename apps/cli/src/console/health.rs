@@ -39,10 +39,10 @@ pub async fn poll(targets: Targets, probe_web: bool, tx: UnboundedSender<Event>)
         .build()
     {
         Ok(http) => http,
-        Err(e) => {
+        Err(error) => {
             let _ = tx.send(Event::ProbesStopped(format!(
                 "health probes are off: http client: {}",
-                root_cause(&e)
+                root_cause(&error)
             )));
             return;
         }
@@ -74,9 +74,11 @@ async fn probe(http: &reqwest::Client, url: &str) -> Probe {
                     "{status}: {}",
                     body.chars().take(120).collect::<String>()
                 )),
-                Err(e) => Probe::Degraded(format!("{status}: body unreadable: {}", root_cause(&e))),
+                Err(error) => {
+                    Probe::Degraded(format!("{status}: body unreadable: {}", root_cause(&error)))
+                }
             }
         }
-        Err(e) => Probe::Down(root_cause(&e)),
+        Err(error) => Probe::Down(root_cause(&error)),
     }
 }

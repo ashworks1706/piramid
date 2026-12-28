@@ -200,7 +200,7 @@ pub fn run<M: DecoderModel>(
             .iter()
             // one token and not the first time -> its writing. everything else was reading a
             // prompt.
-            .filter(|e| e.tokens == 1 && !e.first_step)
+            .filter(|error| error.tokens == 1 && !error.first_step)
             .count() as u64;
         let prefill_tokens = step.batch.tokens() as u64 - decode_tokens;
         context.metrics.record_step(

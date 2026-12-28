@@ -56,8 +56,8 @@ enum Commands {
 
 /// Run action, printing context and exiting 1 on failure.
 fn run_or_exit(action: impl FnOnce() -> std::io::Result<()>, context: &str) {
-    if let Err(e) = action() {
-        eprintln!("{context}: {e}");
+    if let Err(error) = action() {
+        eprintln!("{context}: {error}");
         std::process::exit(1);
     }
 }
@@ -95,8 +95,8 @@ fn main() {
             let config = piramid::config::loader::load().unwrap_or_else(exit_on_config_error);
             let cwd = match std::env::current_dir() {
                 Ok(cwd) => cwd,
-                Err(e) => {
-                    eprintln!("piramid: cannot read the working directory: {e}");
+                Err(error) => {
+                    eprintln!("piramid: cannot read the working directory: {error}");
                     std::process::exit(1);
                 }
             };
@@ -176,9 +176,9 @@ fn start_server_inline(
 
         let embeddings = match &config.startup.embedding {
             Some(embedding) => {
-                embeddings::EmbeddingsManager::from_config(embedding).map_err(|e| {
+                embeddings::EmbeddingsManager::from_config(embedding).map_err(|error| {
                     std::io::Error::other(format!(
-                        "embedding provider configured but failed to initialize: {e}"
+                        "embedding provider configured but failed to initialize: {error}"
                     ))
                 })?
             }
@@ -209,7 +209,7 @@ fn start_server_inline(
             })
             .await
             .map_err(std::io::Error::other)?
-            .map_err(|e| std::io::Error::other(format!("model failed to load: {e}")))?;
+            .map_err(|error| std::io::Error::other(format!("model failed to load: {error}")))?;
             Some(std::sync::Arc::new(manager))
         } else {
             None
@@ -238,7 +238,7 @@ fn start_server_inline(
         let shutdown = shutdown_signal()?;
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
-            .map_err(|e| std::io::Error::other(format!("bind {addr} failed: {e}")))?;
+            .map_err(|error| std::io::Error::other(format!("bind {addr} failed: {error}")))?;
         http::serve::serve(state, listener, shutdown)
             .await
             .map_err(std::io::Error::other)
@@ -261,7 +261,7 @@ fn open_gpu(
     };
     let manager =
         piramid::gpu::GpuManager::open(hardware.gpu.device_ordinal, settings, hardware.gpu.streams)
-            .map_err(|e| std::io::Error::other(format!("startup.hardware: {e}")))?;
+            .map_err(|error| std::io::Error::other(format!("startup.hardware: {error}")))?;
     install_gpu(&manager, hardware.gpu.distance_block_size)?;
     Ok(manager)
 }
@@ -269,7 +269,7 @@ fn open_gpu(
 #[cfg(feature = "gpu-cuda")]
 fn install_gpu(manager: &piramid::gpu::GpuManager, block_size: u32) -> std::io::Result<()> {
     piramid::compute::strategies::install_gpu(manager, block_size)
-        .map_err(|e| std::io::Error::other(format!("startup.hardware.gpu: {e}")))
+        .map_err(|error| std::io::Error::other(format!("startup.hardware.gpu: {error}")))
 }
 
 #[cfg(not(feature = "gpu-cuda"))]

@@ -23,13 +23,13 @@ use super::MAX_BATCH_SIZE;
 // vector and nobody would notice.
 // all of this runs before we take the lock.
 /// Turn a request into documents, rejecting any length disagreement between its lists.
-fn build_entries(req: InsertRequest) -> Result<Vec<Document>> {
+fn build_entries(request: InsertRequest) -> Result<Vec<Document>> {
     let InsertRequest {
         vectors,
         texts,
         metadata,
         normalize,
-    } = req;
+    } = request;
 
     validation::validate_batch_size(vectors.len(), MAX_BATCH_SIZE, "Insert")?;
     if vectors.is_empty() {
@@ -62,8 +62,9 @@ fn build_entries(req: InsertRequest) -> Result<Vec<Document>> {
     let mut entries = Vec::with_capacity(vectors.len());
     for (i, (vector, text)) in vectors.into_iter().zip(texts).enumerate() {
         let vector = if normalize {
-            validation::normalize_vector(&vector)
-                .map_err(|e| ServerError::InvalidRequest(format!("Vector at index {i}: {e}")))?
+            validation::normalize_vector(&vector).map_err(|error| {
+                ServerError::InvalidRequest(format!("Vector at index {i}: {error}"))
+            })?
         } else {
             vector
         };
@@ -86,13 +87,13 @@ fn build_entries(req: InsertRequest) -> Result<Vec<Document>> {
 pub fn insert_vector(
     state: &SharedState,
     collection: String,
-    req: InsertRequest,
+    request: InsertRequest,
 ) -> Result<InsertResponse> {
     state.ensure_available()?;
     state.ensure_write_allowed()?;
     validation::validate_collection_name(&collection)?;
 
-    let entries = build_entries(req)?;
+    let entries = build_entries(request)?;
     let collection_handle = state.get_or_create_collection(&collection)?;
 
     let lock_start = Instant::now();
@@ -158,16 +159,16 @@ pub fn delete_vector(
 pub fn delete_vectors(
     state: &SharedState,
     collection: String,
-    req: DeleteVectorsRequest,
+    request: DeleteVectorsRequest,
 ) -> Result<DeleteResponse> {
     state.ensure_available()?;
     state.ensure_write_allowed()?;
     validation::validate_collection_name(&collection)?;
-    validation::validate_batch_size(req.ids.len(), MAX_BATCH_SIZE, "Delete")?;
+    validation::validate_batch_size(request.ids.len(), MAX_BATCH_SIZE, "Delete")?;
 
     let collection_handle = state.get_existing_collection(&collection)?;
-    let mut uuids = Vec::with_capacity(req.ids.len());
-    for id in &req.ids {
+    let mut uuids = Vec::with_capacity(request.ids.len());
+    for id in &request.ids {
         let uuid = Uuid::parse_str(id)
             .map_err(|_| ServerError::InvalidRequest(format!("Invalid UUID: {id}")))?;
         uuids.push(uuid);
@@ -200,16 +201,16 @@ pub fn delete_vectors(
 pub fn upsert_vector(
     state: &SharedState,
     collection: String,
-    mut req: UpsertRequest,
+    mut request: UpsertRequest,
 ) -> Result<UpsertResponse> {
     state.ensure_available()?;
     state.ensure_write_allowed()?;
     validation::validate_collection_name(&collection)?;
-    validation::validate_text(&req.text)?;
-    validation::validate_vector(&req.vector)?;
+    validation::validate_text(&request.text)?;
+    validation::validate_vector(&request.vector)?;
 
-    if req.normalize {
-        req.vector = validation::normalize_vector(&req.vector)?;
+    if request.normalize {
+        request.vector = validation::normalize_vector(&request.vector)?;
     }
 
     let collection_handle = state.get_or_create_collection(&collection)?;
@@ -220,7 +221,7 @@ pub fn upsert_vector(
         lock_start,
     );
 
-    let id = if let Some(id) = req.id {
+    let id = if let Some(id) = request.id {
         Uuid::parse_str(&id).map_err(|_| ServerError::InvalidRequest("Invalid UUID".to_string()))?
     } else {
         Uuid::new_v4()
@@ -228,7 +229,11 @@ pub fn upsert_vector(
     // only to tell the caller if it was new or replaced. still under the same lock, so nobody can
     // sneak in between.
     let exists = collection_guard.get(&id)?.is_some();
-    let mut entry = Document::with_metadata(req.vector, req.text, json_to_metadata(req.metadata)?);
+    let mut entry = Document::with_metadata(
+        request.vector,
+        request.text,
+        json_to_metadata(request.metadata)?,
+    );
     entry.id = id;
 
     let start = Instant::now();

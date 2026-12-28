@@ -95,8 +95,8 @@ pub enum PiramidError {
 
 impl PiramidError {
     /// A [PiramidError::Other] carrying msg.
-    pub fn other<S: Into<String>>(msg: S) -> Self {
-        Self::Other(msg.into())
+    pub fn other<S: Into<String>>(message: S) -> Self {
+        Self::Other(message.into())
     }
 
     /// Transport-agnostic classification of this error.

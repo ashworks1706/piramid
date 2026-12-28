@@ -1,7 +1,9 @@
 //! Generation counters: requests, tokens, latency, decode speed, scheduler and cache state.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
+
+use super::counter::{add, mean_ms, nanos, per_second, read, set, share};
 
 // we only save sums and counts, and the average is calculated when somebody asks. so recording is
 // one tiny atomic add and never a lock, because this runs for every token.
@@ -100,27 +102,24 @@ pub struct EngineGauges {
 impl InferenceMetrics {
     /// Count an admitted request and its prompt tokens.
     pub fn record_admitted(&self, prompt_tokens: u64) {
-        self.requests_admitted.fetch_add(1, Ordering::Relaxed);
-        self.prompt_tokens
-            .fetch_add(prompt_tokens, Ordering::Relaxed);
+        add(&self.requests_admitted, 1);
+        add(&self.prompt_tokens, prompt_tokens);
     }
 
     /// Count prompt tokens a sequence took from shared pages.
     pub fn record_cached_prompt(&self, tokens: u64) {
-        self.cached_prompt_tokens
-            .fetch_add(tokens, Ordering::Relaxed);
+        add(&self.cached_prompt_tokens, tokens);
     }
 
     /// Count a sampled token.
     pub fn record_generated(&self) {
-        self.generated_tokens.fetch_add(1, Ordering::Relaxed);
+        add(&self.generated_tokens, 1);
     }
 
     /// Record the wait from admission to a request's first token.
     pub fn record_first_token(&self, elapsed: Duration) {
-        self.first_token_count.fetch_add(1, Ordering::Relaxed);
-        self.first_token_ns
-            .fetch_add(saturating_nanos(elapsed), Ordering::Relaxed);
+        add(&self.first_token_count, 1);
+        add(&self.first_token_ns, nanos(elapsed));
     }
 
     // prefill and decode tokens can be in the same step, and we only have one time for both. so
@@ -133,99 +132,81 @@ impl InferenceMetrics {
         decode_tokens: u64,
         elapsed: Duration,
     ) {
-        let total = u128::from(prefill_tokens) + u128::from(decode_tokens);
-        if total == 0 {
+        let step_tokens = u128::from(prefill_tokens) + u128::from(decode_tokens);
+        if step_tokens == 0 {
             return;
         }
-        let ns = saturating_nanos(elapsed);
-        let prefill_ns =
-            u64::try_from(u128::from(ns) * u128::from(prefill_tokens) / total).unwrap_or(ns);
-        self.last_batch_size.store(batch_size, Ordering::Relaxed);
-        self.prefill_tokens
-            .fetch_add(prefill_tokens, Ordering::Relaxed);
-        self.prefill_ns.fetch_add(prefill_ns, Ordering::Relaxed);
+        let step_ns = nanos(elapsed);
+        let prefill_ns = u128::from(step_ns) * u128::from(prefill_tokens) / step_tokens;
+        let prefill_ns = u64::try_from(prefill_ns).unwrap_or(step_ns);
+        set(&self.last_batch_size, batch_size);
+        add(&self.prefill_tokens, prefill_tokens);
+        add(&self.prefill_ns, prefill_ns);
         if decode_tokens > 0 {
-            self.decode_steps.fetch_add(1, Ordering::Relaxed);
-            self.decode_tokens
-                .fetch_add(decode_tokens, Ordering::Relaxed);
-            self.decode_ns.fetch_add(ns - prefill_ns, Ordering::Relaxed);
+            add(&self.decode_steps, 1);
+            add(&self.decode_tokens, decode_tokens);
+            add(&self.decode_ns, step_ns - prefill_ns);
         }
     }
 
     /// Count a finished request.
     pub fn record_finished(&self) {
-        self.requests_finished.fetch_add(1, Ordering::Relaxed);
+        add(&self.requests_finished, 1);
     }
 
     /// Count a failed request.
     pub fn record_failed(&self) {
-        self.requests_failed.fetch_add(1, Ordering::Relaxed);
+        add(&self.requests_failed, 1);
     }
 
     /// Count a preempted sequence.
     pub fn record_preemption(&self) {
-        self.preemptions.fetch_add(1, Ordering::Relaxed);
+        add(&self.preemptions, 1);
     }
 
     /// Overwrite the scheduler and pool gauges.
     pub fn set_gauges(&self, gauges: EngineGauges) {
-        self.queue_depth
-            .store(gauges.queue_depth, Ordering::Relaxed);
-        self.running.store(gauges.running, Ordering::Relaxed);
-        self.kv_blocks_total
-            .store(gauges.kv_blocks_total, Ordering::Relaxed);
-        self.kv_blocks_used
-            .store(gauges.kv_blocks_used, Ordering::Relaxed);
-        self.kv_blocks_cached
-            .store(gauges.kv_blocks_cached, Ordering::Relaxed);
-        self.kv_evictions
-            .store(gauges.kv_evictions, Ordering::Relaxed);
-        self.prefix_hit_tokens
-            .store(gauges.prefix_hit_tokens, Ordering::Relaxed);
-        self.prefix_lookup_tokens
-            .store(gauges.prefix_lookup_tokens, Ordering::Relaxed);
+        set(&self.queue_depth, gauges.queue_depth);
+        set(&self.running, gauges.running);
+        set(&self.kv_blocks_total, gauges.kv_blocks_total);
+        set(&self.kv_blocks_used, gauges.kv_blocks_used);
+        set(&self.kv_blocks_cached, gauges.kv_blocks_cached);
+        set(&self.kv_evictions, gauges.kv_evictions);
+        set(&self.prefix_hit_tokens, gauges.prefix_hit_tokens);
+        set(&self.prefix_lookup_tokens, gauges.prefix_lookup_tokens);
     }
 
     /// Read the current values.
     pub fn snapshot(&self) -> InferenceMetricsSnapshot {
-        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        let per_second =
-            |tokens: u64, ns: u64| (ns > 0).then(|| (tokens as f64 * 1e9 / ns as f64) as f32);
-        let mean_ms =
-            |ns: u64, count: u64| (count > 0).then(|| (ns as f64 / count as f64 / 1e6) as f32);
-        let lookups = load(&self.prefix_lookup_tokens);
         InferenceMetricsSnapshot {
-            requests_admitted: load(&self.requests_admitted),
-            requests_finished: load(&self.requests_finished),
-            requests_failed: load(&self.requests_failed),
-            prompt_tokens: load(&self.prompt_tokens),
-            cached_prompt_tokens: load(&self.cached_prompt_tokens),
-            generated_tokens: load(&self.generated_tokens),
+            requests_admitted: read(&self.requests_admitted),
+            requests_finished: read(&self.requests_finished),
+            requests_failed: read(&self.requests_failed),
+            prompt_tokens: read(&self.prompt_tokens),
+            cached_prompt_tokens: read(&self.cached_prompt_tokens),
+            generated_tokens: read(&self.generated_tokens),
             avg_time_to_first_token_ms: mean_ms(
-                load(&self.first_token_ns),
-                load(&self.first_token_count),
+                read(&self.first_token_ns),
+                read(&self.first_token_count),
             ),
-            decode_tokens_per_second: per_second(load(&self.decode_tokens), load(&self.decode_ns)),
-            avg_decode_step_ms: mean_ms(load(&self.decode_ns), load(&self.decode_steps)),
+            decode_tokens_per_second: per_second(read(&self.decode_tokens), read(&self.decode_ns)),
+            avg_decode_step_ms: mean_ms(read(&self.decode_ns), read(&self.decode_steps)),
             prefill_tokens_per_second: per_second(
-                load(&self.prefill_tokens),
-                load(&self.prefill_ns),
+                read(&self.prefill_tokens),
+                read(&self.prefill_ns),
             ),
-            preemptions: load(&self.preemptions),
-            queue_depth: load(&self.queue_depth),
-            running: load(&self.running),
-            last_batch_size: load(&self.last_batch_size),
-            kv_blocks_total: load(&self.kv_blocks_total),
-            kv_blocks_used: load(&self.kv_blocks_used),
-            kv_blocks_cached: load(&self.kv_blocks_cached),
-            kv_evictions: load(&self.kv_evictions),
-            prefix_hit_rate: (lookups > 0)
-                .then(|| load(&self.prefix_hit_tokens) as f32 / lookups as f32),
+            preemptions: read(&self.preemptions),
+            queue_depth: read(&self.queue_depth),
+            running: read(&self.running),
+            last_batch_size: read(&self.last_batch_size),
+            kv_blocks_total: read(&self.kv_blocks_total),
+            kv_blocks_used: read(&self.kv_blocks_used),
+            kv_blocks_cached: read(&self.kv_blocks_cached),
+            kv_evictions: read(&self.kv_evictions),
+            prefix_hit_rate: share(
+                read(&self.prefix_hit_tokens),
+                read(&self.prefix_lookup_tokens),
+            ),
         }
     }
-}
-
-/// Nanoseconds in a duration, clamped to u64::MAX.
-fn saturating_nanos(elapsed: Duration) -> u64 {
-    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
 }

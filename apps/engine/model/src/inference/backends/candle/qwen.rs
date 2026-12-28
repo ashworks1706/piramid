@@ -203,7 +203,7 @@ impl QwenModel {
         let stream = match device.location() {
             candle_core::DeviceLocation::Cuda { gpu_id } => {
                 let gpu = piramid_hardware::gpu::Device::open(gpu_id)
-                    .map_err(|e| InferenceError::Unavailable(e.to_string()))?;
+                    .map_err(|error| InferenceError::Unavailable(error.to_string()))?;
                 Some(piramid_hardware::gpu::Stream::per_thread(&gpu))
             }
             _ => None,
@@ -383,7 +383,7 @@ impl QwenModel {
             base + offset,
             layout.shape().elem_count(),
         )
-        .map_err(|e| InferenceError::Runtime(e.to_string()))?;
+        .map_err(|error| InferenceError::Runtime(error.to_string()))?;
         visit(HiddenState::Device(&mut buffer), Some(stream))?;
         Ok(Some(()))
     }

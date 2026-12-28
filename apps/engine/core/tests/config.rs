@@ -13,26 +13,29 @@ use piramid_hardware::compute::Metric;
 
 #[test]
 fn the_default_config_round_trips_through_yaml() {
-    let cfg = Config::default();
-    let yaml = yaml_serde::to_string(&cfg).unwrap();
+    let config = Config::default();
+    let yaml = yaml_serde::to_string(&config).unwrap();
     let parsed: Config = yaml_serde::from_str(&yaml).unwrap();
 
-    assert_eq!(cfg, parsed);
+    assert_eq!(config, parsed);
     assert!(yaml.contains("startup:"));
     assert!(yaml.contains("runtime:"));
 }
 
 #[test]
 fn an_empty_file_is_all_defaults() {
-    let cfg: Config = yaml_serde::from_str("{}").unwrap();
+    let config: Config = yaml_serde::from_str("{}").unwrap();
 
-    assert_eq!(cfg, Config::default());
-    assert_eq!(cfg.startup.bind, "127.0.0.1:6333");
-    assert_eq!(cfg.startup.hardware.profile, HardwareProfile::CpuOnly);
-    assert_eq!(cfg.startup.logging.level, LogLevel::Info);
-    assert_eq!(cfg.runtime.quantization.stage, QuantizationStage::Disabled);
-    assert!(cfg.runtime.search.parallel);
-    cfg.validate().unwrap();
+    assert_eq!(config, Config::default());
+    assert_eq!(config.startup.bind, "127.0.0.1:6333");
+    assert_eq!(config.startup.hardware.profile, HardwareProfile::CpuOnly);
+    assert_eq!(config.startup.logging.level, LogLevel::Info);
+    assert_eq!(
+        config.runtime.quantization.stage,
+        QuantizationStage::Disabled
+    );
+    assert!(config.runtime.search.parallel);
+    config.validate().unwrap();
 }
 
 #[test]
@@ -44,13 +47,13 @@ runtime:
   search:
     metric: euclidean
 ";
-    let cfg: Config = yaml_serde::from_str(yaml).unwrap();
+    let config: Config = yaml_serde::from_str(yaml).unwrap();
 
-    assert_eq!(cfg.startup.bind, "127.0.0.1:7000");
-    assert_eq!(cfg.runtime.search.metric, Metric::Euclidean);
-    assert!(cfg.runtime.search.parallel);
-    assert_eq!(cfg.startup.logging.level, LogLevel::Info);
-    cfg.validate().unwrap();
+    assert_eq!(config.startup.bind, "127.0.0.1:7000");
+    assert_eq!(config.runtime.search.metric, Metric::Euclidean);
+    assert!(config.runtime.search.parallel);
+    assert_eq!(config.startup.logging.level, LogLevel::Info);
+    config.validate().unwrap();
 }
 
 #[test]
@@ -83,10 +86,10 @@ fn the_search_metric_defaults_to_cosine_and_parses_every_metric() {
         ("euclidean", Metric::Euclidean),
         ("dot", Metric::DotProduct),
     ] {
-        let cfg: Config =
+        let config: Config =
             yaml_serde::from_str(&format!("runtime:\n  search:\n    metric: {name}\n")).unwrap();
-        assert_eq!(cfg.runtime.search.metric, metric);
-        assert_eq!(cfg.to_collection_config().search.metric, metric);
+        assert_eq!(config.runtime.search.metric, metric);
+        assert_eq!(config.to_collection_config().search.metric, metric);
     }
     assert!(yaml_serde::from_str::<Config>("runtime:\n  search:\n    metric: hamming\n").is_err());
 }
@@ -115,20 +118,23 @@ fn the_index_defaults_to_exact_and_parses_an_ivf_block() {
         IndexConfig::Exact {}
     );
 
-    let cfg: Config = yaml_serde::from_str(
+    let config: Config = yaml_serde::from_str(
         "runtime:\n  search:\n    index:\n      kind: ivf\n      nlist: 64\n      nprobe: 4\n",
     )
     .unwrap();
-    let IndexConfig::Ivf(ivf) = cfg.runtime.search.index else {
-        panic!("expected an ivf index, got {:?}", cfg.runtime.search.index);
+    let IndexConfig::Ivf(ivf) = config.runtime.search.index else {
+        panic!(
+            "expected an ivf index, got {:?}",
+            config.runtime.search.index
+        );
     };
     assert_eq!(ivf.nlist, Some(64));
     assert_eq!(ivf.nprobe, 4);
     assert_eq!(ivf.train_after, IvfConfig::default().train_after);
     assert_eq!(ivf.max_iterations, IvfConfig::default().max_iterations);
-    cfg.validate().unwrap();
+    config.validate().unwrap();
     assert_eq!(
-        cfg.to_collection_config().search.index,
+        config.to_collection_config().search.index,
         IndexConfig::Ivf(ivf)
     );
 }
@@ -175,9 +181,9 @@ fn an_ivf_index_that_cannot_be_trained_or_probed_is_refused() {
         },
     ];
     for ivf in refused {
-        let mut cfg = Config::default();
-        cfg.runtime.search.index = IndexConfig::Ivf(ivf);
-        let err = cfg.validate().unwrap_err();
+        let mut config = Config::default();
+        config.runtime.search.index = IndexConfig::Ivf(ivf);
+        let err = config.validate().unwrap_err();
         assert!(err.contains("runtime.search.index"), "{ivf:?}: {err}");
     }
 }
@@ -221,9 +227,9 @@ fn unimplemented_settings_are_rejected_rather_than_ignored() {
 
 #[test]
 fn a_bad_bind_address_is_rejected() {
-    let mut cfg = Config::default();
-    cfg.startup.bind = "6333".to_string();
-    assert!(cfg.validate().unwrap_err().contains("address:port"));
+    let mut config = Config::default();
+    config.startup.bind = "6333".to_string();
+    assert!(config.validate().unwrap_err().contains("address:port"));
 }
 
 // Every setting whose subsystem is unimplemented is refused at startup.
@@ -252,9 +258,9 @@ fn every_unimplemented_subsystem_refuses_to_start() {
             Box::new(|c: &mut Config| c.startup.hardware.vram.retrieval_bandwidth_share = 0.5),
         ),
     ] {
-        let mut cfg = Config::default();
-        mutate(&mut cfg);
-        let error = cfg
+        let mut config = Config::default();
+        mutate(&mut config);
+        let error = config
             .validate()
             .expect_err(&format!("{name} was accepted but nothing implements it"));
         assert!(
@@ -327,8 +333,8 @@ fn the_gpu_profile_refuses_a_cpu_execution_mode() {
 fn memory_class_profiles_round_trip_through_yaml() {
     for name in ["cpu-only", "gpu", "8gb", "16gb", "32gb"] {
         let yaml = format!("startup:\n  hardware:\n    profile: {name}\n");
-        let cfg: Config = yaml_serde::from_str(&yaml).unwrap();
-        assert_eq!(cfg.startup.hardware.profile.as_str(), name);
+        let config: Config = yaml_serde::from_str(&yaml).unwrap();
+        assert_eq!(config.startup.hardware.profile.as_str(), name);
     }
 }
 
@@ -343,9 +349,9 @@ fn an_auto_hardware_profile_is_an_unknown_value() {
 
 #[test]
 fn a_gpu_block_size_that_is_not_a_warp_multiple_is_rejected() {
-    let mut cfg = Config::default();
-    cfg.startup.hardware.gpu.distance_block_size = 100;
-    let error = cfg.validate().unwrap_err();
+    let mut config = Config::default();
+    config.startup.hardware.gpu.distance_block_size = 100;
+    let error = config.validate().unwrap_err();
     assert!(error.contains("distance_block_size"), "{error}");
 }
 
@@ -396,27 +402,30 @@ fn enabling_inference_needs_a_model_path_and_a_known_device() {
 
 #[test]
 fn a_vram_split_must_fit_the_budget() {
-    let mut cfg = Config::default();
-    cfg.startup.hardware.vram.enabled = true;
-    cfg.validate().unwrap();
-    cfg.startup.hardware.vram.kv_ratio = 0.5;
-    assert!(cfg.validate().unwrap_err().contains("sum"));
+    let mut config = Config::default();
+    config.startup.hardware.vram.enabled = true;
+    config.validate().unwrap();
+    config.startup.hardware.vram.kv_ratio = 0.5;
+    assert!(config.validate().unwrap_err().contains("sum"));
 }
 
 #[test]
 fn a_sampling_temperature_or_penalty_that_is_not_finite_is_rejected() {
     for value in [f32::NAN, f32::INFINITY] {
-        let mut cfg = Config::default();
-        cfg.runtime.inference.sampling.temperature = value;
+        let mut config = Config::default();
+        config.runtime.inference.sampling.temperature = value;
         assert!(
-            cfg.validate().unwrap_err().contains("temperature"),
+            config.validate().unwrap_err().contains("temperature"),
             "{value}"
         );
 
-        let mut cfg = Config::default();
-        cfg.runtime.inference.sampling.repetition_penalty = value;
+        let mut config = Config::default();
+        config.runtime.inference.sampling.repetition_penalty = value;
         assert!(
-            cfg.validate().unwrap_err().contains("repetition_penalty"),
+            config
+                .validate()
+                .unwrap_err()
+                .contains("repetition_penalty"),
             "{value}"
         );
     }
@@ -425,8 +434,8 @@ fn a_sampling_temperature_or_penalty_that_is_not_finite_is_rejected() {
 #[test]
 fn a_zero_embedding_timeout_is_rejected() {
     let yaml = "startup:\n  embedding:\n    provider: openai\n    model: m\n    timeout: 0\n";
-    let cfg: Config = yaml_serde::from_str(yaml).unwrap();
-    assert!(cfg.validate().unwrap_err().contains("timeout"));
+    let config: Config = yaml_serde::from_str(yaml).unwrap();
+    assert!(config.validate().unwrap_err().contains("timeout"));
 }
 
 #[test]
@@ -542,22 +551,31 @@ fn piramid_embedding_options_default_and_refuse_unknown_keys() {
 
 #[test]
 fn an_unset_inference_device_follows_the_hardware_profile() {
-    let mut cfg = Config::default();
+    let mut config = Config::default();
     assert_eq!(
-        cfg.runtime.inference.resolved_device(&cfg.startup.hardware),
+        config
+            .runtime
+            .inference
+            .resolved_device(&config.startup.hardware),
         "cpu"
     );
 
-    cfg.startup.hardware.profile = HardwareProfile::Gpu;
-    cfg.startup.hardware.gpu.device_ordinal = 2;
+    config.startup.hardware.profile = HardwareProfile::Gpu;
+    config.startup.hardware.gpu.device_ordinal = 2;
     assert_eq!(
-        cfg.runtime.inference.resolved_device(&cfg.startup.hardware),
+        config
+            .runtime
+            .inference
+            .resolved_device(&config.startup.hardware),
         "cuda:2"
     );
 
-    cfg.runtime.inference.device = Some("cpu".into());
+    config.runtime.inference.device = Some("cpu".into());
     assert_eq!(
-        cfg.runtime.inference.resolved_device(&cfg.startup.hardware),
+        config
+            .runtime
+            .inference
+            .resolved_device(&config.startup.hardware),
         "cpu"
     );
 }

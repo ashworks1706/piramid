@@ -55,7 +55,9 @@ impl PiramidEmbedder {
                 max_tokens: options.max_tokens,
             })
         };
-        load(&dir).map_err(|e| EmbeddingError::ConfigError(format!("startup.embedding.model: {e}")))
+        load(&dir).map_err(|error| {
+            EmbeddingError::ConfigError(format!("startup.embedding.model: {error}"))
+        })
     }
 }
 
@@ -131,7 +133,7 @@ impl Embedder for PiramidEmbedder {
         let tokens = self
             .tokenizer
             .encode_with_template(text)
-            .map_err(|e| EmbeddingError::InvalidInput(e.to_string()))?;
+            .map_err(|error| EmbeddingError::InvalidInput(error.to_string()))?;
         let count = token_count(tokens.len(), self.max_tokens)?;
         let model = Arc::clone(&self.model);
         let embedding =
@@ -139,7 +141,7 @@ impl Embedder for PiramidEmbedder {
             // other requests, so it goes to an extra thread.
             tokio::task::spawn_blocking(move || embed_tokens(&mut model.lock(), tokens))
                 .await
-                .map_err(|e| EmbeddingError::ProviderUnavailable(e.to_string()))?
+                .map_err(|error| EmbeddingError::ProviderUnavailable(error.to_string()))?
                 .map_err(model_error)?;
         Ok(EmbeddingResponse {
             embedding,

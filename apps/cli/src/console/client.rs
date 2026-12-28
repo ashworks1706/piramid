@@ -272,7 +272,7 @@ impl Client {
             .timeout(timeout)
             .default_headers(headers)
             .build()
-            .map_err(|e| ClientError::Build(e.to_string()))?;
+            .map_err(|error| ClientError::Build(error.to_string()))?;
         Ok(Self {
             http,
             base: base.trim_end_matches('/').to_owned(),
@@ -318,7 +318,7 @@ impl Client {
             .get(format!("{}{path}", self.base))
             .send()
             .await
-            .map_err(|e| ClientError::Unreachable(path.to_owned(), root_cause(&e)))?;
+            .map_err(|error| ClientError::Unreachable(path.to_owned(), root_cause(&error)))?;
         self.decode(path, response).await
     }
 
@@ -332,7 +332,7 @@ impl Client {
             .json(&serde_json::json!({}))
             .send()
             .await
-            .map_err(|e| ClientError::Unreachable(path.to_owned(), root_cause(&e)))?;
+            .map_err(|error| ClientError::Unreachable(path.to_owned(), root_cause(&error)))?;
         self.decode(path, response).await
     }
 
@@ -356,7 +356,7 @@ impl Client {
         let body = response
             .text()
             .await
-            .map_err(|e| ClientError::Unreachable(path.to_owned(), root_cause(&e)))?;
+            .map_err(|error| ClientError::Unreachable(path.to_owned(), root_cause(&error)))?;
         if !status.is_success() {
             return Err(ClientError::Status(
                 path.to_owned(),
@@ -373,7 +373,8 @@ const CONFIG_PATH: &str = "/api/config";
 
 /// Decodes the body path answered with into the shape T.
 pub fn parse<T: serde::de::DeserializeOwned>(path: &str, body: &str) -> Result<T, ClientError> {
-    serde_json::from_str(body).map_err(|e| ClientError::Decode(path.to_owned(), e.to_string()))
+    serde_json::from_str(body)
+        .map_err(|error| ClientError::Decode(path.to_owned(), error.to_string()))
 }
 
 /// The configuration under the app_config key of a config response, rendered as YAML.
@@ -385,7 +386,7 @@ pub fn render_config(response: &serde_json::Value) -> Result<String, ClientError
         )
     })?;
     yaml_serde::to_string(config)
-        .map_err(|e| ClientError::Decode(CONFIG_PATH.to_owned(), e.to_string()))
+        .map_err(|error| ClientError::Decode(CONFIG_PATH.to_owned(), error.to_string()))
 }
 
 // errors are wrapped like an onion: "error sending request" -> "client error" -> "connection

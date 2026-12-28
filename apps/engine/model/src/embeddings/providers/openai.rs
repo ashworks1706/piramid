@@ -40,7 +40,7 @@ impl OpenAIEmbedder {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(timeout_secs))
                 .build()
-                .map_err(|e| EmbeddingError::RequestFailed(e.to_string()))?
+                .map_err(|error| EmbeddingError::RequestFailed(error.to_string()))?
         } else {
             Client::new()
         };
@@ -74,7 +74,7 @@ impl Embedder for OpenAIEmbedder {
         let response = post
             .send()
             .await
-            .map_err(|e| EmbeddingError::RequestFailed(e.to_string()))?;
+            .map_err(|error| EmbeddingError::RequestFailed(error.to_string()))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -89,7 +89,7 @@ impl Embedder for OpenAIEmbedder {
         let api_response: OpenAIEmbeddingResponse = response
             .json()
             .await
-            .map_err(|e| EmbeddingError::InvalidResponse(e.to_string()))?;
+            .map_err(|error| EmbeddingError::InvalidResponse(error.to_string()))?;
 
         let first_embedding = api_response.data.first().ok_or_else(|| {
             EmbeddingError::InvalidResponse("No embeddings in response".to_string())

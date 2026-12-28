@@ -15,9 +15,9 @@ use crate::state::SharedState;
 pub async fn insert_vector(
     State(state): State<SharedState>,
     Path(collection): Path<String>,
-    Json(req): Json<InsertRequest>,
+    Json(request): Json<InsertRequest>,
 ) -> Result<Json<InsertResponse>> {
-    Ok(Json(vector::insert_vector(&state, collection, req)?))
+    Ok(Json(vector::insert_vector(&state, collection, request)?))
 }
 
 /// GET /api/collections/{collection}/vectors/{id}: returns one document.
@@ -49,9 +49,9 @@ pub async fn delete_vector(
 pub async fn delete_vectors(
     State(state): State<SharedState>,
     Path(collection): Path<String>,
-    Json(req): Json<DeleteVectorsRequest>,
+    Json(request): Json<DeleteVectorsRequest>,
 ) -> Result<Json<DeleteResponse>> {
-    Ok(Json(vector::delete_vectors(&state, collection, req)?))
+    Ok(Json(vector::delete_vectors(&state, collection, request)?))
 }
 
 /// POST /api/collections/{collection}/search: searches with one or more query vectors.
@@ -59,13 +59,13 @@ pub async fn search_vectors(
     State(state): State<SharedState>,
     Path(collection): Path<String>,
     Extension(request_id): Extension<RequestId>,
-    Json(req): Json<SearchRequest>,
+    Json(request): Json<SearchRequest>,
 ) -> Result<Json<SearchResponse>> {
     Ok(Json(vector::search_vectors(
         &state,
         collection,
         request_id.0.as_str(),
-        req,
+        request,
     )?))
 }
 
@@ -75,13 +75,13 @@ pub async fn range_search_vectors(
     State(state): State<SharedState>,
     Path(collection): Path<String>,
     Extension(request_id): Extension<RequestId>,
-    Json(req): Json<RangeSearchRequest>,
+    Json(request): Json<RangeSearchRequest>,
 ) -> Result<Json<SearchResponse>> {
     Ok(Json(vector::range_search_vectors(
         &state,
         collection,
         request_id.0.as_str(),
-        req,
+        request,
     )?))
 }
 
@@ -89,7 +89,7 @@ pub async fn range_search_vectors(
 pub async fn upsert_vector(
     State(state): State<SharedState>,
     Path(collection): Path<String>,
-    Json(req): Json<UpsertRequest>,
+    Json(request): Json<UpsertRequest>,
 ) -> Result<Json<UpsertResponse>> {
-    Ok(Json(vector::upsert_vector(&state, collection, req)?))
+    Ok(Json(vector::upsert_vector(&state, collection, request)?))
 }

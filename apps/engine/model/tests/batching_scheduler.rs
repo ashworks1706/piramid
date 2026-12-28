@@ -98,7 +98,7 @@ fn decodes_are_scheduled_before_new_prompts_within_the_token_budget() {
         .submit(Sequence::new(3, prompt(7), 4, ()))
         .unwrap();
     let step = run(&mut scheduler);
-    let ids: Vec<u64> = step.entries.iter().map(|e| e.id).collect();
+    let ids: Vec<u64> = step.entries.iter().map(|error| error.id).collect();
     assert_eq!(
         ids,
         vec![1, 2],

@@ -13,7 +13,7 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// Run body with vars set and CONFIG_FILE pointing at file, restoring the environment.
 fn with_env<T>(file: Option<&str>, vars: &[(&str, &str)], body: impl FnOnce() -> T) -> T {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let path = file.map(|contents| {
         let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("loader_test.yaml");
         std::fs::write(&path, contents).unwrap();
@@ -44,12 +44,12 @@ fn no_file_and_no_overrides_is_the_defaults() {
 
 #[test]
 fn an_env_override_reaches_a_nested_key() {
-    let cfg = with_env(
+    let config = with_env(
         None,
         &[("PIRAMID__RUNTIME__LIMITS__MAX_BYTES", "4096")],
         || loader::load().unwrap(),
     );
-    assert_eq!(cfg.runtime.limits.max_bytes, Some(4096));
+    assert_eq!(config.runtime.limits.max_bytes, Some(4096));
 }
 
 #[test]
@@ -79,12 +79,12 @@ fn env_values_parse_as_yaml_not_as_strings() {
 #[test]
 fn an_override_wins_over_the_file() {
     let file = "startup:\n  bind: 127.0.0.1:1234\n";
-    let cfg = with_env(
+    let config = with_env(
         Some(file),
         &[("PIRAMID__STARTUP__BIND", "127.0.0.1:9999")],
         || loader::load().unwrap(),
     );
-    assert_eq!(cfg.startup.bind, "127.0.0.1:9999");
+    assert_eq!(config.startup.bind, "127.0.0.1:9999");
 }
 
 #[test]
@@ -111,12 +111,12 @@ fn an_invalid_value_fails_to_load() {
 #[test]
 fn the_openai_key_comes_from_the_environment_only() {
     let file = "startup:\n  embedding:\n    provider: openai\n    model: text-embedding-3-small\n";
-    let cfg = with_env(Some(file), &[("OPENAI_API_KEY", "sk-test")], || {
+    let config = with_env(Some(file), &[("OPENAI_API_KEY", "sk-test")], || {
         loader::load().unwrap()
     });
-    assert!(!yaml_serde::to_string(&cfg).unwrap().contains("sk-test"));
+    assert!(!yaml_serde::to_string(&config).unwrap().contains("sk-test"));
     assert_eq!(
-        cfg.startup.embedding.unwrap().api_key.as_deref(),
+        config.startup.embedding.unwrap().api_key.as_deref(),
         Some("sk-test")
     );
 }
@@ -142,23 +142,23 @@ fn the_openai_key_cannot_be_written_in_the_file() {
 
 #[test]
 fn the_openai_key_is_not_read_without_the_openai_provider() {
-    let cfg = with_env(None, &[("OPENAI_API_KEY", "sk-test")], || {
+    let config = with_env(None, &[("OPENAI_API_KEY", "sk-test")], || {
         loader::load().unwrap()
     });
-    assert!(cfg.startup.embedding.is_none());
+    assert!(config.startup.embedding.is_none());
 
     let file = "startup:\n  embedding:\n    provider: ollama\n    model: nomic-embed-text\n";
-    let cfg = with_env(Some(file), &[("OPENAI_API_KEY", "sk-test")], || {
+    let config = with_env(Some(file), &[("OPENAI_API_KEY", "sk-test")], || {
         loader::load().unwrap()
     });
-    assert_eq!(cfg.startup.embedding.unwrap().api_key, None);
+    assert_eq!(config.startup.embedding.unwrap().api_key, None);
 }
 
 /// Run body with one variable set to bytes that are not UTF-8, restoring the environment.
 #[cfg(unix)]
 fn with_non_utf8_env<T>(name: &str, body: impl FnOnce() -> T) -> T {
     use std::os::unix::ffi::OsStrExt;
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     std::env::set_var(name, std::ffi::OsStr::from_bytes(b"bad\xff"));
     let result = body();
     std::env::remove_var(name);
@@ -191,22 +191,22 @@ fn a_config_file_path_that_is_not_utf8_is_read() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join(std::ffi::OsStr::from_bytes(b"loader_\xff.yaml"));
     std::fs::write(&path, "startup:\n  bind: 127.0.0.1:4321\n").unwrap();
-    let cfg = with_env(None, &[], || {
+    let config = with_env(None, &[], || {
         std::env::set_var("CONFIG_FILE", &path);
-        let cfg = loader::load();
+        let config = loader::load();
         std::env::remove_var("CONFIG_FILE");
-        cfg.unwrap()
+        config.unwrap()
     });
     let _ = std::fs::remove_file(&path);
-    assert_eq!(cfg.startup.bind, "127.0.0.1:4321");
+    assert_eq!(config.startup.bind, "127.0.0.1:4321");
 }
 
 #[test]
 fn the_server_api_key_comes_from_the_environment() {
-    let cfg = with_env(None, &[("PIRAMID_API_KEY", "a-long-server-key")], || {
+    let config = with_env(None, &[("PIRAMID_API_KEY", "a-long-server-key")], || {
         loader::load().unwrap()
     });
-    let key = cfg.startup.http.auth.api_key.unwrap();
+    let key = config.startup.http.auth.api_key.unwrap();
     assert_eq!(key.expose(), "a-long-server-key");
     assert!(!format!("{key:?}").contains("a-long-server-key"));
 }
@@ -259,7 +259,7 @@ fn a_source_applies_its_values_over_its_file() {
         "startup:\n  bind: 127.0.0.1:6333\n  data_dir: ./from-file\n",
     )
     .unwrap();
-    let cfg = with_env(None, &[], || {
+    let config = with_env(None, &[], || {
         loader::load_from(&loader::ConfigSource {
             file: Some(path.clone()),
             port: Some(7000),
@@ -267,8 +267,8 @@ fn a_source_applies_its_values_over_its_file() {
         })
         .unwrap()
     });
-    assert_eq!(cfg.startup.bind, "127.0.0.1:7000");
-    assert_eq!(cfg.startup.data_dir, "/tmp/elsewhere");
+    assert_eq!(config.startup.bind, "127.0.0.1:7000");
+    assert_eq!(config.startup.data_dir, "/tmp/elsewhere");
 
     let untouched = with_env(None, &[], || {
         loader::load_from(&loader::ConfigSource {

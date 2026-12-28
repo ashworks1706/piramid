@@ -27,8 +27,10 @@ impl CandleRuntime {
                         "cuda:{ordinal} requested but this build has no CUDA model runtime; rebuild with the gpu-cuda feature"
                     )));
                 }
-                let device = Device::new_cuda(ordinal).map_err(|e| {
-                    InferenceError::Unavailable(format!("cuda:{ordinal} could not be opened: {e}"))
+                let device = Device::new_cuda(ordinal).map_err(|error| {
+                    InferenceError::Unavailable(format!(
+                        "cuda:{ordinal} could not be opened: {error}"
+                    ))
                 })?;
                 Ok(Self {
                     device,

@@ -212,8 +212,8 @@ impl App {
     }
 
     fn log(&mut self, unit: &str, line: LogLine) {
-        if let Err(e) = self.log_writer.append(unit, &line) {
-            self.notice = Some(format!("write log: {e}"));
+        if let Err(error) = self.log_writer.append(unit, &line) {
+            self.notice = Some(format!("write log: {error}"));
         }
         if let Some(state) = self.units.iter_mut().find(|state| state.unit.id == unit) {
             state.logs.push(line);
@@ -326,7 +326,7 @@ impl App {
                 Some(code) => format!("{program} exited with {code}"),
                 None => format!("{program} was killed by a signal"),
             }),
-            Err(e) => Some(format!("{program}: {e}")),
+            Err(error) => Some(format!("{program}: {error}")),
         };
     }
 
@@ -506,7 +506,7 @@ impl App {
             .spawn()
         {
             Ok(_) => self.notice = Some(format!("opened {url}")),
-            Err(e) => self.notice = Some(format!("xdg-open: {e}")),
+            Err(error) => self.notice = Some(format!("xdg-open: {error}")),
         }
     }
 
@@ -579,9 +579,9 @@ impl App {
                 state.follow = true;
                 self.notice = Some(format!("started {id}"));
             }
-            Err(e) => {
-                self.units[index].status = Status::Failed(e.to_string());
-                self.notice = Some(e.to_string());
+            Err(error) => {
+                self.units[index].status = Status::Failed(error.to_string());
+                self.notice = Some(error.to_string());
             }
         }
     }
@@ -601,7 +601,7 @@ impl App {
                 self.units[index].stopping = true;
                 self.notice = Some(format!("stopping {id}"));
             }
-            Err(e) => self.notice = Some(e.to_string()),
+            Err(error) => self.notice = Some(error.to_string()),
         }
     }
 

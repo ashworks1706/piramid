@@ -31,12 +31,12 @@ fn require_embedder(
 pub async fn embed_text(
     state: &SharedState,
     collection: String,
-    req: EmbedRequest,
+    request: EmbedRequest,
 ) -> Result<EmbedResponse> {
     state.ensure_available()?;
     state.ensure_write_allowed()?;
 
-    let EmbedRequest { texts, metadata } = req;
+    let EmbedRequest { texts, metadata } = request;
     if texts.is_empty() {
         return Err(ServerError::InvalidRequest("texts must not be empty".to_string()).into());
     }
@@ -117,7 +117,7 @@ pub async fn search_by_text(
     state: &SharedState,
     collection: String,
     request_id: &str,
-    req: TextSearchRequest,
+    request: TextSearchRequest,
 ) -> Result<SearchResponse> {
     state.ensure_available()?;
 
@@ -130,30 +130,30 @@ pub async fn search_by_text(
         "search_by_text_request"
     );
     let start = Instant::now();
-    let response = embedder.embed(&req.query).await?;
+    let response = embedder.embed(&request.query).await?;
     let embed_duration = start.elapsed();
     state
         .embeddings
         .metrics()
         .record(1, 1, response.tokens.map(u64::from), embed_duration);
 
-    let filter = parse_filter(req.filter)?;
+    let filter = parse_filter(request.filter)?;
     let lock_start = Instant::now();
     let collection_guard = collection_handle.read();
     record_lock_read(
         state.collection_manager.tracker(&collection).as_deref(),
         lock_start,
     );
-    let metric = parse_metric(req.metric, collection_guard.metric())?;
+    let metric = parse_metric(request.metric, collection_guard.metric())?;
 
     let start = Instant::now();
     let results = collection_guard.search(
         &response.embedding,
-        req.k,
+        request.k,
         metric,
         piramid_database::search::SearchParams {
             filter: filter.as_ref(),
-            nprobe: req.nprobe,
+            nprobe: request.nprobe,
             ..Default::default()
         },
     )?;

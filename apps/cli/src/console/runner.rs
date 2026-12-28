@@ -98,10 +98,10 @@ impl Runner {
         tokio::spawn(async move {
             let code = match child.wait().await {
                 Ok(status) => status.code(),
-                Err(e) => {
+                Err(error) => {
                     let _ = tx.send(Event::Log {
                         unit: id.clone(),
-                        line: LogLine::now(Stream::Meta, format!("wait failed: {e}")),
+                        line: LogLine::now(Stream::Meta, format!("wait failed: {error}")),
                     });
                     None
                 }
@@ -159,10 +159,10 @@ where
                 Ok(Some(text)) => text,
                 Ok(None) => break,
                 // A capture failure is reported into the pane.
-                Err(e) => {
+                Err(error) => {
                     let _ = tx.send(Event::Log {
                         unit: unit.clone(),
-                        line: LogLine::now(Stream::Meta, format!("log capture ended: {e}")),
+                        line: LogLine::now(Stream::Meta, format!("log capture ended: {error}")),
                     });
                     break;
                 }

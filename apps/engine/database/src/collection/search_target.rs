@@ -1,14 +1,15 @@
 //! Collection-level search: checks a query and its settings against the collection, then runs it.
 
-use crate::search::{SearchParams, SearchTarget};
 use piramid_core::error::SearchError;
-use piramid_core::Hit;
-use piramid_core::Result;
+use piramid_core::{Hit, Result};
 use piramid_hardware::compute::{ExecutionMode, Metric};
 
 use super::Collection;
+use crate::scorer::validate_scorable;
+use crate::search::{SearchParams, SearchTarget};
 
-pub(crate) fn target(collection: &Collection) -> SearchTarget<'_> {
+/// The borrowed views of a collection that a search reads.
+fn target(collection: &Collection) -> SearchTarget<'_> {
     SearchTarget {
         vectors: collection.vector_reader(),
         metadata: collection.metadata_view(),
@@ -32,16 +33,8 @@ fn ensure_collection_metric(collection: &Collection, requested: Metric) -> Resul
     }
 }
 
-/// Refuse a query the metric cannot score.
-fn ensure_scorable(query: &[f32], metric: Metric) -> Result<()> {
-    match metric {
-        Metric::Cosine => piramid_core::validation::validate_cosine_magnitude(query),
-        Metric::Euclidean | Metric::DotProduct => Ok(()),
-    }
-}
-
 /// Refuse an nprobe on a collection with an exact index, and one outside 1 to the trained nlist.
-fn ensure_nprobe(collection: &Collection, params: &SearchParams) -> Result<()> {
+fn validate_nprobe(collection: &Collection, params: &SearchParams) -> Result<()> {
     let Some(nprobe) = params.nprobe else {
         return Ok(());
     };
@@ -80,8 +73,8 @@ pub fn search(
     params: SearchParams,
 ) -> Result<Vec<Hit>> {
     ensure_collection_metric(collection, metric)?;
-    ensure_nprobe(collection, &params)?;
-    ensure_scorable(query, metric)?;
+    validate_nprobe(collection, &params)?;
+    validate_scorable(metric, query)?;
     crate::search::search(
         &target(collection),
         query,
@@ -101,9 +94,9 @@ pub fn search_batch(
     params: SearchParams,
 ) -> Result<Vec<Vec<Hit>>> {
     ensure_collection_metric(collection, metric)?;
-    ensure_nprobe(collection, &params)?;
+    validate_nprobe(collection, &params)?;
     for query in queries {
-        ensure_scorable(query, metric)?;
+        validate_scorable(metric, query)?;
     }
     crate::search::search_batch(
         &target(collection),

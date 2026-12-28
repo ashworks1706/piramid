@@ -177,7 +177,7 @@ impl ModelSpec {
     /// Parse the text of config.json and, optionally, generation_config.json.
     pub fn from_json(config: &str, generation: Option<&str>) -> Result<Self, InferenceError> {
         let raw: RawConfig = serde_json::from_str(config)
-            .map_err(|e| InferenceError::Load(format!("config.json: {e}")))?;
+            .map_err(|error| InferenceError::Load(format!("config.json: {error}")))?;
         let architecture = Architecture::parse(&raw.model_type)?;
         // these switches change the math. if we just ignored them the model would still talk,
         // only a bit wrong, and thats the hardest bug to find. so refuse to load.
@@ -225,8 +225,9 @@ impl ModelSpec {
         // different files. miss one and the model never stops.
         let mut eos_token_ids = raw.eos_token_id.map(TokenIds::into_vec).unwrap_or_default();
         if let Some(text) = generation {
-            let generation: RawGenerationConfig = serde_json::from_str(text)
-                .map_err(|e| InferenceError::Load(format!("generation_config.json: {e}")))?;
+            let generation: RawGenerationConfig = serde_json::from_str(text).map_err(|error| {
+                InferenceError::Load(format!("generation_config.json: {error}"))
+            })?;
             for id in generation
                 .eos_token_id
                 .map(TokenIds::into_vec)
@@ -295,7 +296,7 @@ impl ModelSpec {
 
 fn read(path: &Path) -> Result<String, InferenceError> {
     std::fs::read_to_string(path)
-        .map_err(|e| InferenceError::Load(format!("{}: {e}", path.display())))
+        .map_err(|error| InferenceError::Load(format!("{}: {error}", path.display())))
 }
 
 // write_slots = where do the new tokens go in the cache? context_slots = where are all the tokens

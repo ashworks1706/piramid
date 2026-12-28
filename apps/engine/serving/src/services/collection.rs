@@ -41,19 +41,19 @@ pub fn list_collections(state: &SharedState) -> Result<CollectionsResponse> {
 /// Create a collection, or open it if it already exists, and return its summary.
 pub fn create_collection(
     state: &SharedState,
-    req: CreateCollectionRequest,
+    request: CreateCollectionRequest,
 ) -> Result<CollectionInfo> {
     state.ensure_available()?;
-    validation::validate_collection_name(&req.name)?;
+    validation::validate_collection_name(&request.name)?;
 
-    let collection_handle = state.get_or_create_collection(&req.name)?;
+    let collection_handle = state.get_or_create_collection(&request.name)?;
     let lock_start = Instant::now();
     let collection_guard = collection_handle.read();
     record_lock_read(
-        state.collection_manager.tracker(&req.name).as_deref(),
+        state.collection_manager.tracker(&request.name).as_deref(),
         lock_start,
     );
-    Ok(collection_info(req.name, &collection_guard))
+    Ok(collection_info(request.name, &collection_guard))
 }
 
 /// Summary of one existing collection, opening it from disk if needed.

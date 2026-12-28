@@ -73,14 +73,14 @@ impl ChatTemplate {
     pub fn from_dir(dir: &Path) -> Result<Self, InferenceError> {
         let path = dir.join("tokenizer_config.json");
         let text = std::fs::read_to_string(&path)
-            .map_err(|e| InferenceError::Load(format!("{}: {e}", path.display())))?;
+            .map_err(|error| InferenceError::Load(format!("{}: {error}", path.display())))?;
         Self::from_tokenizer_config(&text)
     }
 
     /// Parse the text of tokenizer_config.json.
     pub fn from_tokenizer_config(text: &str) -> Result<Self, InferenceError> {
         let config: TokenizerConfig = serde_json::from_str(text)
-            .map_err(|e| InferenceError::Load(format!("tokenizer_config.json: {e}")))?;
+            .map_err(|error| InferenceError::Load(format!("tokenizer_config.json: {error}")))?;
         let source = match config.chat_template {
             Some(TemplateField::One(source)) => source,
             Some(TemplateField::Named(templates)) => templates
@@ -114,7 +114,7 @@ impl ChatTemplate {
         );
         environment
             .add_template_owned(TEMPLATE, source)
-            .map_err(|e| InferenceError::Load(format!("chat template: {e}")))?;
+            .map_err(|error| InferenceError::Load(format!("chat template: {error}")))?;
         Ok(Self {
             environment,
             bos_token: config
@@ -135,7 +135,7 @@ impl ChatTemplate {
         let template = self
             .environment
             .get_template(TEMPLATE)
-            .map_err(|e| InferenceError::Runtime(format!("chat template: {e}")))?;
+            .map_err(|error| InferenceError::Runtime(format!("chat template: {error}")))?;
         template
             .render(minijinja::context! {
                 messages => messages,
@@ -145,7 +145,7 @@ impl ChatTemplate {
                 bos_token => &self.bos_token,
                 eos_token => self.eos_token.as_deref().unwrap_or_default(),
             })
-            .map_err(|e| InferenceError::InvalidRequest(format!("chat template: {e}")))
+            .map_err(|error| InferenceError::InvalidRequest(format!("chat template: {error}")))
     }
 
     /// The end-of-sequence token text the tokenizer config names, if any.

@@ -1,78 +1,76 @@
+//! The configured limits of a collection, checked before anything is written.
+
+use piramid_core::error::Result;
+use piramid_core::validation::invalid_request;
+
 use super::Collection;
-use piramid_core::error::{Result, ServerError};
 
-// replacing a document doesnt make it one more, so the count doesnt matter there. the bytes still
-// do, because the new version is written at the end and the old one stays until compaction.
-/// Refuses an entry of entry_bytes that would pass a limit; replacing skips the vector count check.
-pub(crate) fn enforce_single(
-    collection: &Collection,
-    entry_bytes: usize,
-    replacing: bool,
-) -> Result<()> {
-    let limits = collection.config.limits;
-
-    if let (Some(max_vecs), false) = (limits.max_vectors, replacing) {
-        if collection.count() >= max_vecs {
-            return Err(
-                ServerError::InvalidRequest("Collection max vectors reached".into()).into(),
-            );
-        }
-    }
-
-    if let Some(max_bytes) = limits.max_bytes {
-        let current_size = collection.record_store.used_bytes();
-        let required = current_size.saturating_add(entry_bytes as u64);
-        if required > max_bytes {
-            return Err(ServerError::InvalidRequest("Collection max size reached".into()).into());
-        }
-    }
-
-    if let Some(max_vec_bytes) = limits.max_vector_bytes {
-        if entry_bytes > max_vec_bytes {
-            return Err(
-                ServerError::InvalidRequest("Vector exceeds max allowed size".into()).into(),
-            );
-        }
-    }
-
-    Ok(())
+/// What a write is about to add to a collection.
+pub(crate) struct WriteSize {
+    /// Documents that are not stored yet. A replaced document does not count.
+    pub new_documents: usize,
+    /// Encoded bytes of all documents together.
+    pub total_bytes: u64,
+    /// Encoded bytes of the largest one.
+    pub largest_bytes: usize,
 }
 
-pub(crate) fn enforce_batch(
-    collection: &Collection,
-    total_entries: usize,
-    total_bytes: u64,
-    max_entry_bytes: Option<usize>,
-) -> Result<()> {
+impl WriteSize {
+    /// The size of a new document encoded in bytes.
+    pub fn of_new(bytes: &[u8]) -> Self {
+        Self {
+            new_documents: 1,
+            ..Self::of_replacement(bytes)
+        }
+    }
+
+    // replacing a document doesnt make it one more, so the count stays. the bytes still matter,
+    // because the new version is written at the end and the old one stays until compaction.
+    /// The size of a document, encoded in bytes, that replaces a stored one.
+    pub fn of_replacement(bytes: &[u8]) -> Self {
+        Self {
+            new_documents: 0,
+            total_bytes: bytes.len() as u64,
+            largest_bytes: bytes.len(),
+        }
+    }
+
+    /// The size of a batch of new documents, given the encoded bytes of each.
+    pub fn of_batch<'a>(batch: impl ExactSizeIterator<Item = &'a [u8]>) -> Self {
+        let mut size = Self {
+            new_documents: batch.len(),
+            total_bytes: 0,
+            largest_bytes: 0,
+        };
+        for bytes in batch {
+            size.total_bytes += bytes.len() as u64;
+            size.largest_bytes = size.largest_bytes.max(bytes.len());
+        }
+        size
+    }
+}
+
+/// Refuse a write that would take the collection past one of its limits.
+pub(crate) fn ensure_within_limits(collection: &Collection, write: &WriteSize) -> Result<()> {
     let limits = collection.config.limits;
 
-    if let Some(max_vecs) = limits.max_vectors {
-        let current = collection.count();
-        if current.saturating_add(total_entries) > max_vecs {
-            return Err(
-                ServerError::InvalidRequest("Collection max vectors reached".into()).into(),
-            );
+    if let Some(max_vectors) = limits.max_vectors {
+        let count = collection.count().saturating_add(write.new_documents);
+        if write.new_documents > 0 && count > max_vectors {
+            return Err(invalid_request("Collection max vectors reached"));
         }
     }
 
     if let Some(max_bytes) = limits.max_bytes {
-        let current_size = collection.record_store.used_bytes();
-        let required = current_size.saturating_add(total_bytes);
-        if required > max_bytes {
-            return Err(ServerError::InvalidRequest("Collection max size reached".into()).into());
+        let used_bytes = collection.record_store.used_bytes();
+        if used_bytes.saturating_add(write.total_bytes) > max_bytes {
+            return Err(invalid_request("Collection max size reached"));
         }
     }
 
-    if let Some(max_vec_bytes) = max_entry_bytes {
-        if max_vec_bytes > 0 {
-            if let Some(cfg_limit) = limits.max_vector_bytes {
-                if max_vec_bytes > cfg_limit {
-                    return Err(ServerError::InvalidRequest(
-                        "Vector exceeds max allowed size".into(),
-                    )
-                    .into());
-                }
-            }
+    if let Some(max_vector_bytes) = limits.max_vector_bytes {
+        if write.largest_bytes > max_vector_bytes {
+            return Err(invalid_request("Vector exceeds max allowed size"));
         }
     }
 

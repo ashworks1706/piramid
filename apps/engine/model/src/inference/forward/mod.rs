@@ -117,7 +117,7 @@ impl<M: DecoderModel> Driver<M> {
                 hidden_dim,
                 stream: self.model.stream(),
             })
-            .map_err(|e| InferenceError::Runtime(format!("{name} launch: {e}")))?;
+            .map_err(|error| InferenceError::Runtime(format!("{name} launch: {error}")))?;
         let mut pending = Some(pending);
         self.model
             .with_hidden(pass, sequence, &mut |hidden, stream| {
@@ -132,7 +132,7 @@ impl<M: DecoderModel> Driver<M> {
                 };
                 pending
                     .join(&mut context)
-                    .map_err(|e| InferenceError::Runtime(format!("{name} join: {e}")))
+                    .map_err(|error| InferenceError::Runtime(format!("{name} join: {error}")))
             })
     }
 }

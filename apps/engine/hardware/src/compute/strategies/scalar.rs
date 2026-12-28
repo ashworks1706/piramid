@@ -6,6 +6,7 @@
 use crate::compute::error::ComputeResult;
 use crate::compute::kernels::{check_batch_shape, check_pair_shape, DistanceKernels};
 use crate::compute::mode::ExecutionMode;
+use crate::compute::strategies::rows::score_rows;
 
 /// Scalar CPU kernels.
 #[derive(Debug, Default, Clone, Copy)]
@@ -13,11 +14,11 @@ pub struct ScalarStrategy;
 
 /// Sum of squares of a vector.
 pub(super) fn norm_squared(a: &[f32]) -> f32 {
-    let mut sum = 0.0;
+    let mut norm = 0.0;
     for &x in a {
-        sum += x * x;
+        norm += x * x;
     }
-    sum
+    norm
 }
 
 // cosine = dot(a, b) / (|a| * |b|). so we need three sums. we walk over b anyway for the dot, so
@@ -35,27 +36,27 @@ pub(super) fn dot_and_norm_squared(a: &[f32], b: &[f32]) -> (f32, f32) {
 
 /// Inner product of a and b.
 pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut result = 0.0;
+    let mut dot = 0.0;
     for (&x, &y) in a.iter().zip(b) {
-        result += x * y;
+        dot += x * y;
     }
-    result
+    dot
 }
 
 /// Squared L2 distance between a and b.
 pub(super) fn euclidean_squared(a: &[f32], b: &[f32]) -> f32 {
-    let mut sum_sq = 0.0;
+    let mut distance = 0.0;
     for (&x, &y) in a.iter().zip(b) {
         let diff = x - y;
-        sum_sq += diff * diff;
+        distance += diff * diff;
     }
-    sum_sq
+    distance
 }
 
 // a vector of only zeros has no direction, so "same direction?" has no answer. 0 would be a lie,
 // that means "90 degrees apart". NaN says "i cant tell you", and search never ranks a NaN.
 /// Cosine from an inner product and the two sums of squares; NaN when either norm is zero.
-#[inline]
+#[inline(always)]
 pub(super) fn cosine_from_parts(dot: f32, norm_a: f32, norm_b: f32) -> f32 {
     let denominator = norm_a.sqrt() * norm_b.sqrt();
     if denominator == 0.0 {
@@ -110,10 +111,10 @@ impl DistanceKernels for ScalarStrategy {
         // the query stays the same for every row, so take its length once and not a million
         // times.
         let norm_query = norm_squared(query);
-        for (row, slot) in candidates.chunks_exact(dim).zip(out.iter_mut()) {
+        score_rows(candidates, dim, out, |row| {
             let (dot, norm_row) = dot_and_norm_squared(query, row);
-            *slot = cosine_from_parts(dot, norm_query, norm_row);
-        }
+            cosine_from_parts(dot, norm_query, norm_row)
+        });
         Ok(())
     }
 
@@ -125,9 +126,7 @@ impl DistanceKernels for ScalarStrategy {
         out: &mut [f32],
     ) -> ComputeResult<()> {
         check_batch_shape(query, candidates, dim, out)?;
-        for (row, slot) in candidates.chunks_exact(dim).zip(out.iter_mut()) {
-            *slot = dot(query, row);
-        }
+        score_rows(candidates, dim, out, |row| dot(query, row));
         Ok(())
     }
 
@@ -139,9 +138,9 @@ impl DistanceKernels for ScalarStrategy {
         out: &mut [f32],
     ) -> ComputeResult<()> {
         check_batch_shape(query, candidates, dim, out)?;
-        for (row, slot) in candidates.chunks_exact(dim).zip(out.iter_mut()) {
-            *slot = euclidean_squared(query, row).sqrt();
-        }
+        score_rows(candidates, dim, out, |row| {
+            euclidean_squared(query, row).sqrt()
+        });
         Ok(())
     }
 }

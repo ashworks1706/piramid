@@ -165,7 +165,7 @@ impl Collections {
             // one lost request shouldnt make the screen empty. show the old numbers and the error
             // next to them.
             // The last good snapshot stays on screen when a poll fails.
-            Err(e) => self.error = Some(e),
+            Err(error) => self.error = Some(error),
         }
     }
 

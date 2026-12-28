@@ -1,16 +1,19 @@
 //! The registry of open collections under one data directory.
 
-use dashmap::{mapref::one::Ref, DashMap};
-use parking_lot::RwLock;
+use std::path::Path;
 use std::sync::Arc;
-use tokio::runtime::Handle;
 
-use crate::storage::SidecarManager;
-use crate::Collection;
-use crate::CollectionOpenOptions;
+use dashmap::mapref::one::Ref;
+use dashmap::DashMap;
+use parking_lot::RwLock;
 use piramid_core::config::Config;
 use piramid_core::error::{Result, ServerError};
 use piramid_core::stats::LatencyTracker;
+use piramid_core::validation::validate_collection_name;
+use tokio::runtime::Handle;
+
+use crate::storage::SidecarManager;
+use crate::{Collection, CollectionOpenOptions};
 
 /// A shared, lockable reference to an open collection.
 pub type CollectionHandle = Arc<RwLock<Collection>>;
@@ -38,13 +41,13 @@ impl CollectionManager {
 
     /// The named collection, opening it from disk if needed. Fails when no data file exists.
     pub fn get_existing(&self, name: &str) -> Result<CollectionHandle> {
-        piramid_core::validation::validate_collection_name(name)?;
-        if let Some(existing) = self.collections.get(name) {
-            return Ok(existing.value().clone());
+        validate_collection_name(name)?;
+        if let Some(handle) = self.loaded(name) {
+            return Ok(handle);
         }
 
         let path = self.collection_path(name);
-        if !std::path::Path::new(&path).exists() {
+        if !Path::new(&path).exists() {
             return Err(ServerError::NotFound("Collection not found".into()).into());
         }
 
@@ -53,21 +56,25 @@ impl CollectionManager {
 
     /// The named collection, opening or creating its data file if needed.
     pub fn get_or_create(&self, name: &str) -> Result<CollectionHandle> {
-        piramid_core::validation::validate_collection_name(name)?;
-        if let Some(existing) = self.collections.get(name) {
-            return Ok(existing.value().clone());
+        validate_collection_name(name)?;
+        if let Some(handle) = self.loaded(name) {
+            return Ok(handle);
         }
 
         let path = self.collection_path(name);
         self.open_and_register(name, &path)
     }
 
+    /// The handle of the named collection when it is open.
+    fn loaded(&self, name: &str) -> Option<CollectionHandle> {
+        self.collections
+            .get(name)
+            .map(|entry| entry.value().clone())
+    }
+
     fn open_and_register(&self, name: &str, path: &str) -> Result<CollectionHandle> {
-        let cfg = { self.app_config.read().clone() };
-        let collection = Collection::open_with_options(
-            path,
-            CollectionOpenOptions::from(cfg.to_collection_config()),
-        )?;
+        let config = self.app_config.read().to_collection_config();
+        let collection = Collection::open_with_options(path, CollectionOpenOptions::from(config))?;
         let handle = Arc::new(RwLock::new(collection));
 
         self.collections.insert(name.to_string(), handle.clone());
@@ -80,12 +87,14 @@ impl CollectionManager {
 
     /// Closes a collection if it is open and deletes its data file and sidecars.
     pub fn delete(&self, name: &str) -> Result<()> {
-        piramid_core::validation::validate_collection_name(name)?;
+        validate_collection_name(name)?;
         self.latency_trackers.remove(name);
         let was_open = self.collections.remove(name).is_some();
-        let base = self.collection_path(name);
+        let record_file = self.collection_path(name);
+        let mut paths = SidecarManager::at(&record_file).all_paths();
+        paths.insert(0, record_file);
         let mut removed_any = false;
-        for path in std::iter::once(base.clone()).chain(SidecarManager::at(&base).all_paths()) {
+        for path in paths {
             match std::fs::remove_file(&path) {
                 Ok(()) => removed_any = true,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -136,8 +145,7 @@ impl CollectionManager {
             return;
         };
         runtime.spawn_blocking(move || {
-            let guard = handle.read();
-            guard.warm_page_cache();
+            handle.read().warm_page_cache();
         });
     }
 }

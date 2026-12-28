@@ -1,3 +1,5 @@
+//! Writing documents: insert, replace, delete, one at a time or as a batch.
+
 // every write goes the same way:
 // 1. check everything, touch nothing
 // 2. write it in the wal
@@ -8,213 +10,120 @@
 // the checks come first because after step 2 there is no way back. what is in the wal will be
 // replayed.
 
+use std::collections::HashSet;
+
+use piramid_core::error::Result;
+use piramid_core::validation::{invalid_request, validate_dimensions};
+use piramid_core::Document;
 use uuid::Uuid;
 
-use super::super::collection::Collection;
 use super::read::get;
-use crate::collection::limits;
+use crate::collection::limits::{ensure_within_limits, WriteSize};
+use crate::collection::Collection;
+use crate::scorer::validate_scorable;
 use crate::storage::record_store::RecordStore;
+use crate::storage::sidecars::EntryPointer;
 use crate::storage::wal::WalEntry;
-use piramid_core::error::{Result, ServerError};
-use piramid_core::Document;
-use piramid_hardware::compute::Metric;
 
-/// Check the width of vector against the width the collection holds, touching nothing.
-fn check_width(collection: &Collection, vector: &[f32]) -> Result<()> {
-    match collection.manifest.dimensions {
-        Some(expected) => piramid_core::validation::validate_dimensions(vector, expected),
-        None => Ok(()),
-    }
-}
-
-/// Reject a vector the metric of the collection cannot score, touching nothing.
-fn check_scorable(collection: &Collection, vector: &[f32]) -> Result<()> {
-    match collection.metric() {
-        Metric::Cosine => piramid_core::validation::validate_cosine_magnitude(vector),
-        Metric::Euclidean | Metric::DotProduct => Ok(()),
-    }
-}
-
-/// Validate and encode one document, touching nothing; replacing is true when it overwrites one.
-fn prepare(collection: &Collection, entry: &Document, replacing: bool) -> Result<Vec<u8>> {
-    check_width(collection, entry.vector())?;
-    let bytes = RecordStore::encode_document(entry)?;
-    limits::enforce_single(collection, bytes.len(), replacing)?;
-    Ok(bytes)
-}
-
-/// Store an encoded document that has passed [prepare], make it resident, and train the ivf
-/// partitions when they are due.
-fn apply_insert(collection: &mut Collection, entry: Document, bytes: &[u8]) -> Result<Uuid> {
-    let id = entry.id;
-    let pointer = collection.record_store.append(bytes)?;
-    collection.offsets.insert(id, pointer);
-    collection.manifest.set_dimensions(entry.vector().len())?;
-    collection.resident.put_vector(id, entry.vector())?;
-    collection.resident.put_metadata(id, entry.metadata);
-    collection
-        .manifest
-        .update_vector_count(collection.offsets.len())?;
-    collection.train_ivf_if_due()?;
-    Ok(id)
-}
-
-/// Validate and store one document without logging it. Used by WAL replay.
-pub fn insert_internal(collection: &mut Collection, entry: Document) -> Result<Uuid> {
-    let replacing = collection.offsets.contains_key(&entry.id);
-    let bytes = prepare(collection, &entry, replacing)?;
-    apply_insert(collection, entry, &bytes)
-}
-
-// nothing is deleted from the file. we only forget where it is.
-pub fn delete_internal(collection: &mut Collection, id: &Uuid) -> Result<()> {
-    collection.offsets.remove(id);
-    collection.resident.remove(id);
-    collection
-        .manifest
-        .update_vector_count(collection.offsets.len())
-}
-
-fn insert_wal_entry(entry: &Document) -> WalEntry {
-    WalEntry::Insert {
-        id: entry.id,
-        vector: entry.vector().to_vec(),
-        text: entry.text.clone(),
-        metadata: entry.metadata.clone(),
-        seq: 0,
-    }
-}
-
-/// Refuse an id already stored, touching nothing.
-fn check_new_id(collection: &Collection, id: &Uuid) -> Result<()> {
-    if collection.offsets.contains_key(id) {
-        return Err(ServerError::InvalidRequest(format!(
-            "document {id} already exists; use upsert"
-        ))
-        .into());
-    }
-    Ok(())
-}
-
-pub fn insert(collection: &mut Collection, entry: Document) -> Result<Uuid> {
+/// Store a new document. An id already stored is an error.
+pub fn insert(collection: &mut Collection, document: Document) -> Result<Uuid> {
     collection.ensure_writable()?;
-    check_new_id(collection, &entry.id)?;
-    check_scorable(collection, entry.vector())?;
-    let bytes = prepare(collection, &entry, false)?;
-    let mut wal_entry = insert_wal_entry(&entry);
-    collection.checkpoint.wal.log(&mut wal_entry)?;
+    ensure_new_id(collection, &document.id)?;
+    validate_scorable(collection.metric(), document.vector())?;
+    let bytes = encode_checked(collection, &document)?;
+    ensure_within_limits(collection, &WriteSize::of_new(&bytes))?;
 
-    let id = apply_insert(collection, entry, &bytes)?;
+    collection.log(WalEntry::insert(&document))?;
+    let id = store_encoded(collection, document, &bytes)?;
     collection.track_operation()?;
     Ok(id)
 }
 
 // all or nothing: check the whole batch before writing the first one. otherwise document 57 is
 // wrong and you have 56 of them stored and no idea which.
-pub fn insert_batch(collection: &mut Collection, entries: Vec<Document>) -> Result<Vec<Uuid>> {
+/// Store new documents, all of them or none when one is refused.
+pub fn insert_batch(collection: &mut Collection, documents: Vec<Document>) -> Result<Vec<Uuid>> {
     collection.ensure_writable()?;
-    let Some(first) = entries.first() else {
+    let Some(first) = documents.first() else {
         return Ok(Vec::new());
     };
-    let width = collection
+    let dimensions = collection
         .manifest
         .dimensions
         .unwrap_or(first.vector().len());
-    let mut serialized: Vec<(Uuid, Vec<u8>)> = Vec::with_capacity(entries.len());
-    let mut batch_ids = std::collections::HashSet::with_capacity(entries.len());
-    for entry in &entries {
-        check_new_id(collection, &entry.id)?;
-        if !batch_ids.insert(entry.id) {
-            return Err(ServerError::InvalidRequest(format!(
-                "document {} appears more than once in the batch",
-                entry.id
-            ))
-            .into());
-        }
-        piramid_core::validation::validate_dimensions(entry.vector(), width)?;
-        check_scorable(collection, entry.vector())?;
-        serialized.push((entry.id, RecordStore::encode_document(entry)?));
-    }
-    let total_bytes: u64 = serialized.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-    let max_entry_bytes = serialized.iter().map(|(_, bytes)| bytes.len()).max();
-    limits::enforce_batch(collection, serialized.len(), total_bytes, max_entry_bytes)?;
+    let encoded = encode_batch(collection, &documents, dimensions)?;
+    let batch_bytes = encoded.iter().map(|(_, bytes)| bytes.as_slice());
+    ensure_within_limits(collection, &WriteSize::of_batch(batch_bytes))?;
 
-    for entry in &entries {
-        let mut wal_entry = insert_wal_entry(entry);
-        collection.checkpoint.wal.log(&mut wal_entry)?;
+    for document in &documents {
+        collection.log(WalEntry::insert(document))?;
     }
 
-    let pointers = collection.record_store.append_batch(&serialized)?;
-    let mut ids = Vec::with_capacity(entries.len());
-    collection.manifest.set_dimensions(width)?;
-    for (entry, pointer) in entries.into_iter().zip(pointers) {
-        let id = entry.id;
-        collection.offsets.insert(id, pointer);
-        collection.resident.put_vector(id, entry.vector())?;
-        collection.resident.put_metadata(id, entry.metadata);
-        ids.push(id);
+    let pointers = collection.record_store.append_batch(&encoded)?;
+    let ids = encoded.into_iter().map(|(id, _)| id).collect();
+    collection.manifest.set_dimensions(dimensions)?;
+    for (document, pointer) in documents.into_iter().zip(pointers) {
+        make_resident(collection, document, pointer)?;
     }
-    collection
-        .manifest
-        .update_vector_count(collection.offsets.len())?;
-    collection.train_ivf_if_due()?;
+    finish_insert(collection)?;
     collection.track_operation()?;
-
     Ok(ids)
 }
 
-pub fn upsert(collection: &mut Collection, entry: Document) -> Result<Uuid> {
+/// Store a document, replacing the one with the same id if there is one.
+pub fn upsert(collection: &mut Collection, document: Document) -> Result<Uuid> {
     collection.ensure_writable()?;
-    let id = entry.id;
+    let id = document.id;
     if !collection.offsets.contains_key(&id) {
-        return insert(collection, entry);
+        return insert(collection, document);
     }
-    check_scorable(collection, entry.vector())?;
-    let bytes = prepare(collection, &entry, true)?;
+    validate_scorable(collection.metric(), document.vector())?;
+    let bytes = encode_checked(collection, &document)?;
+    ensure_within_limits(collection, &WriteSize::of_replacement(&bytes))?;
 
-    let mut wal_entry = WalEntry::Update {
-        id,
-        vector: entry.vector().to_vec(),
-        text: entry.text.clone(),
-        metadata: entry.metadata.clone(),
-        seq: 0,
-    };
-    collection.checkpoint.wal.log(&mut wal_entry)?;
-
-    delete_internal(collection, &id)?;
-    apply_insert(collection, entry, &bytes)?;
+    collection.log(WalEntry::update(&document))?;
+    delete_unlogged(collection, &id)?;
+    store_encoded(collection, document, &bytes)?;
     collection.track_operation()?;
     Ok(id)
 }
 
-pub fn delete(collection: &mut Collection, id: &Uuid) -> Result<bool> {
-    collection.ensure_writable()?;
-    if collection.offsets.contains_key(id) {
-        let mut wal_entry = WalEntry::Delete { id: *id, seq: 0 };
-        collection.checkpoint.wal.log(&mut wal_entry)?;
-
-        delete_internal(collection, id)?;
-        collection.track_operation()?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+/// Replace the vector of a document. Returns false when the id is not stored.
+pub fn update_vector(collection: &mut Collection, id: &Uuid, vector: Vec<f32>) -> Result<bool> {
+    let Some(mut document) = get(collection, id)? else {
+        return Ok(false);
+    };
+    document.vector = vector;
+    upsert(collection, document)?;
+    Ok(true)
 }
 
+/// Remove a document. Returns false when the id is not stored.
+pub fn delete(collection: &mut Collection, id: &Uuid) -> Result<bool> {
+    collection.ensure_writable()?;
+    if !collection.offsets.contains_key(id) {
+        return Ok(false);
+    }
+    collection.log(WalEntry::delete(*id))?;
+    delete_unlogged(collection, id)?;
+    collection.track_operation()?;
+    Ok(true)
+}
+
+/// Remove documents and return how many were stored.
 pub fn delete_batch(collection: &mut Collection, ids: &[Uuid]) -> Result<usize> {
     collection.ensure_writable()?;
-    let mut deleted_count = 0;
 
     for id in ids {
         if collection.offsets.contains_key(id) {
-            let mut wal_entry = WalEntry::Delete { id: *id, seq: 0 };
-            collection.checkpoint.wal.log(&mut wal_entry)?;
+            collection.log(WalEntry::delete(*id))?;
         }
     }
 
+    let mut deleted_count = 0;
     for id in ids {
         if collection.offsets.contains_key(id) {
-            delete_internal(collection, id)?;
+            delete_unlogged(collection, id)?;
             deleted_count += 1;
         }
     }
@@ -222,15 +131,107 @@ pub fn delete_batch(collection: &mut Collection, ids: &[Uuid]) -> Result<usize> 
     if deleted_count > 0 {
         collection.track_operation()?;
     }
-
     Ok(deleted_count)
 }
 
-pub fn update_vector(collection: &mut Collection, id: &Uuid, vector: Vec<f32>) -> Result<bool> {
-    let Some(mut entry) = get(collection, id)? else {
-        return Ok(false);
+// the two "unlogged" ones are for the replay after a crash. the wal already has these lines, so
+// writing them a second time would be wrong.
+/// Check and store one document without logging it.
+pub fn insert_unlogged(collection: &mut Collection, document: Document) -> Result<Uuid> {
+    let is_new = !collection.offsets.contains_key(&document.id);
+    let bytes = encode_checked(collection, &document)?;
+    let size = if is_new {
+        WriteSize::of_new(&bytes)
+    } else {
+        WriteSize::of_replacement(&bytes)
     };
-    entry.vector = vector;
-    upsert(collection, entry)?;
-    Ok(true)
+    ensure_within_limits(collection, &size)?;
+    store_encoded(collection, document, &bytes)
+}
+
+// nothing is deleted from the file. we only forget where it is.
+/// Forget one document without logging it.
+pub fn delete_unlogged(collection: &mut Collection, id: &Uuid) -> Result<()> {
+    collection.offsets.remove(id);
+    collection.resident.remove(id);
+    collection
+        .manifest
+        .update_vector_count(collection.offsets.len())
+}
+
+/// Refuse an id already stored.
+fn ensure_new_id(collection: &Collection, id: &Uuid) -> Result<()> {
+    if collection.offsets.contains_key(id) {
+        return Err(invalid_request(format!(
+            "document {id} already exists; use upsert"
+        )));
+    }
+    Ok(())
+}
+
+/// The bytes a document is stored as, once its vector has the width the collection holds.
+fn encode_checked(collection: &Collection, document: &Document) -> Result<Vec<u8>> {
+    if let Some(expected) = collection.manifest.dimensions {
+        validate_dimensions(document.vector(), expected)?;
+    }
+    RecordStore::encode_document(document)
+}
+
+/// Check every document of a batch and return the bytes each is stored as.
+fn encode_batch(
+    collection: &Collection,
+    documents: &[Document],
+    dimensions: usize,
+) -> Result<Vec<(Uuid, Vec<u8>)>> {
+    let mut encoded = Vec::with_capacity(documents.len());
+    let mut seen_ids = HashSet::with_capacity(documents.len());
+    for document in documents {
+        ensure_new_id(collection, &document.id)?;
+        if !seen_ids.insert(document.id) {
+            return Err(invalid_request(format!(
+                "document {} appears more than once in the batch",
+                document.id
+            )));
+        }
+        validate_dimensions(document.vector(), dimensions)?;
+        validate_scorable(collection.metric(), document.vector())?;
+        encoded.push((document.id, RecordStore::encode_document(document)?));
+    }
+    Ok(encoded)
+}
+
+/// Write a checked and encoded document to the data file and make it resident.
+fn store_encoded(collection: &mut Collection, document: Document, bytes: &[u8]) -> Result<Uuid> {
+    let id = document.id;
+    let pointer = collection.record_store.append(bytes)?;
+    collection
+        .manifest
+        .set_dimensions(document.vector().len())?;
+    make_resident(collection, document, pointer)?;
+    finish_insert(collection)?;
+    Ok(id)
+}
+
+/// Remember where a document is on disk and keep its vector and metadata in memory.
+fn make_resident(
+    collection: &mut Collection,
+    document: Document,
+    pointer: EntryPointer,
+) -> Result<()> {
+    collection.offsets.insert(document.id, pointer);
+    collection
+        .resident
+        .put_vector(document.id, document.vector())?;
+    collection
+        .resident
+        .put_metadata(document.id, document.metadata);
+    Ok(())
+}
+
+/// Record the new document count, and train the ivf partitions when they are due.
+fn finish_insert(collection: &mut Collection) -> Result<()> {
+    collection
+        .manifest
+        .update_vector_count(collection.offsets.len())?;
+    collection.train_ivf_if_due()
 }

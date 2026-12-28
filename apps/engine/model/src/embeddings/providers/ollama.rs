@@ -29,7 +29,7 @@ impl OllamaEmbedder {
             reqwest::Client::builder()
                 .timeout(Duration::from_secs(timeout_secs))
                 .build()
-                .map_err(|e| EmbeddingError::RequestFailed(e.to_string()))?
+                .map_err(|error| EmbeddingError::RequestFailed(error.to_string()))?
         } else {
             Client::new()
         };
@@ -63,7 +63,7 @@ impl Embedder for OllamaEmbedder {
             .json(&request)
             .send()
             .await
-            .map_err(|e| EmbeddingError::RequestFailed(e.to_string()))?;
+            .map_err(|error| EmbeddingError::RequestFailed(error.to_string()))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -78,7 +78,7 @@ impl Embedder for OllamaEmbedder {
         let api_response: OllamaEmbeddingResponse = response
             .json()
             .await
-            .map_err(|e| EmbeddingError::InvalidResponse(e.to_string()))?;
+            .map_err(|error| EmbeddingError::InvalidResponse(error.to_string()))?;
 
         Ok(EmbeddingResponse {
             embedding: api_response.embedding,
