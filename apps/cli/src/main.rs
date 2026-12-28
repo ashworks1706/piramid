@@ -19,9 +19,6 @@ use piramid::{console, support};
 
 mod server;
 
-/// How many frames of the logo serve shows. The rest are for the console.
-const SERVE_FRAMES: usize = 14;
-
 /// Piramid, an inference engine for RAG on one GPU
 #[derive(Parser)]
 #[command(author, version)]
@@ -152,14 +149,14 @@ fn exit_with(message: &str) -> ! {
     std::process::exit(1);
 }
 
-/// Plays the start of the logo animation. Skipped when stdout is not a terminal.
+/// Plays the logo animation. Skipped when stdout is not a terminal.
 fn play_logo() {
     if !std::io::stdout().is_terminal() {
         return;
     }
     // secret words for the terminal: clear everything, go to the top left, hide the cursor.
     print_now("\x1b[2J\x1b[H\x1b[?25l");
-    for frame in CLI_FRAMES.iter().take(SERVE_FRAMES) {
+    for frame in CLI_FRAMES {
         print_now(&format!("\x1b[H{frame}"));
         thread::sleep(splash::FRAME);
     }

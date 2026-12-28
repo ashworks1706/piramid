@@ -12,14 +12,15 @@ const FRAME_MS = 45;
  * JetBrains Mono advances 0.6em against a line box of 1em, so the cell is 12 by 20 rather than
  * square. Getting this wrong does not corrupt the wordmark, it squashes it.
  */
-const W = 12;
-const H = 20;
+const CELL_WIDTH = 12;
+const CELL_HEIGHT = 20;
 
 /** Stroke thickness, and where the two strokes of a double line sit inside the cell. */
-const T = 2;
-const VX = [3, 7];
-const HY = [7, 11];
+const STROKE = 2;
+const COLUMN_X = [3, 7];
+const ROW_Y = [7, 11];
 
+/** Left, top, width and height. */
 type Rect = [number, number, number, number];
 
 /** A full cell. */
@@ -36,98 +37,116 @@ const SHADE = "▓";
  */
 const BOX: Record<string, Rect[]> = {
   "═": [
-    [0, HY[0], W, T],
-    [0, HY[1], W, T],
+    [0, ROW_Y[0], CELL_WIDTH, STROKE],
+    [0, ROW_Y[1], CELL_WIDTH, STROKE],
   ],
   "║": [
-    [VX[0], 0, T, H],
-    [VX[1], 0, T, H],
+    [COLUMN_X[0], 0, STROKE, CELL_HEIGHT],
+    [COLUMN_X[1], 0, STROKE, CELL_HEIGHT],
   ],
   "╔": [
-    [VX[0], HY[0], W - VX[0], T],
-    [VX[0], HY[0], T, H - HY[0]],
-    [VX[1], HY[1], W - VX[1], T],
-    [VX[1], HY[1], T, H - HY[1]],
+    [COLUMN_X[0], ROW_Y[0], CELL_WIDTH - COLUMN_X[0], STROKE],
+    [COLUMN_X[0], ROW_Y[0], STROKE, CELL_HEIGHT - ROW_Y[0]],
+    [COLUMN_X[1], ROW_Y[1], CELL_WIDTH - COLUMN_X[1], STROKE],
+    [COLUMN_X[1], ROW_Y[1], STROKE, CELL_HEIGHT - ROW_Y[1]],
   ],
   "╗": [
-    [0, HY[0], VX[1] + T, T],
-    [VX[1], HY[0], T, H - HY[0]],
-    [0, HY[1], VX[0] + T, T],
-    [VX[0], HY[1], T, H - HY[1]],
+    [0, ROW_Y[0], COLUMN_X[1] + STROKE, STROKE],
+    [COLUMN_X[1], ROW_Y[0], STROKE, CELL_HEIGHT - ROW_Y[0]],
+    [0, ROW_Y[1], COLUMN_X[0] + STROKE, STROKE],
+    [COLUMN_X[0], ROW_Y[1], STROKE, CELL_HEIGHT - ROW_Y[1]],
   ],
   "╚": [
-    [VX[0], HY[1], W - VX[0], T],
-    [VX[0], 0, T, HY[1] + T],
-    [VX[1], HY[0], W - VX[1], T],
-    [VX[1], 0, T, HY[0] + T],
+    [COLUMN_X[0], ROW_Y[1], CELL_WIDTH - COLUMN_X[0], STROKE],
+    [COLUMN_X[0], 0, STROKE, ROW_Y[1] + STROKE],
+    [COLUMN_X[1], ROW_Y[0], CELL_WIDTH - COLUMN_X[1], STROKE],
+    [COLUMN_X[1], 0, STROKE, ROW_Y[0] + STROKE],
   ],
   "╝": [
-    [0, HY[1], VX[1] + T, T],
-    [VX[1], 0, T, HY[1] + T],
-    [0, HY[0], VX[0] + T, T],
-    [VX[0], 0, T, HY[0] + T],
+    [0, ROW_Y[1], COLUMN_X[1] + STROKE, STROKE],
+    [COLUMN_X[1], 0, STROKE, ROW_Y[1] + STROKE],
+    [0, ROW_Y[0], COLUMN_X[0] + STROKE, STROKE],
+    [COLUMN_X[0], 0, STROKE, ROW_Y[0] + STROKE],
   ],
 };
 
+/** Every frame as rows of glyphs, without the mark. */
+const UNTRIMMED = CLI_FRAMES.map((frame) =>
+  frame.split("\n").map((row) => [...row.replaceAll(SHADE, " ")]),
+);
+
 /**
- * Every frame without the mark, split into rows and cut to the rows and columns any frame uses.
+ * The rows and columns any frame draws in.
+ *
+ * All frames are cut by the same amount, so the logo stands still while it plays.
  */
-const GRIDS = (() => {
-  const grids = CLI_FRAMES.map((frame) =>
-    frame.split("\n").map((row) => row.replaceAll(SHADE, " ")),
-  );
-  const height = Math.max(...grids.map((rows) => rows.length));
-  const used = (row: number) =>
-    grids.some((rows) => (rows[row] ?? "").trim() !== "");
-  let top = 0;
-  while (top < height && !used(top)) top += 1;
-  let bottom = height;
-  while (bottom > top && !used(bottom - 1)) bottom -= 1;
-  const cells = grids.map((rows) =>
-    Array.from({ length: bottom - top }, (_, y) => [...(rows[top + y] ?? "")]),
-  );
-  const left = Math.min(
-    ...cells.flat().map((row) => {
-      const at = row.findIndex((glyph) => glyph !== " ");
-      return at === -1 ? Infinity : at;
-    }),
-  );
-  return cells.map((rows) => rows.map((row) => row.slice(left)));
-})();
+function drawnArea(grids: string[][][]) {
+  let top = Infinity;
+  let bottom = -1;
+  let left = Infinity;
+  for (const grid of grids) {
+    grid.forEach((row, y) => {
+      const x = row.findIndex((glyph) => glyph !== " ");
+      if (x === -1) return;
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+      left = Math.min(left, x);
+    });
+  }
+  return { top, bottom, left };
+}
+
+const AREA = drawnArea(UNTRIMMED);
+
+/** Every frame cut to that area. */
+const GRIDS = UNTRIMMED.map((grid) =>
+  Array.from({ length: AREA.bottom - AREA.top + 1 }, (_, y) =>
+    (grid[AREA.top + y] ?? []).slice(AREA.left),
+  ),
+);
 
 const ROWS = GRIDS[0]?.length ?? 0;
 
 const COLUMNS = Math.max(...GRIDS.flat().map((row) => row.length));
 
 /** The rectangles one frame draws. */
-function rectangles(rows: string[][]) {
-  const lit: Rect[] = [];
-  rows.forEach((row, y) => {
-    let x = 0;
-    while (x < row.length) {
-      const glyph = row[x];
-      if (glyph === SOLID) {
-        const start = x;
-        while (x < row.length && row[x] === glyph) {
-          x += 1;
-        }
-        // One rectangle per unbroken run, rather than one per cell.
-        lit.push([start * W, y * H, (x - start) * W, H]);
-        continue;
-      }
-      for (const [rx, ry, rw, rh] of BOX[glyph] ?? []) {
-        lit.push([x * W + rx, y * H + ry, rw, rh]);
-      }
-      x += 1;
-    }
-  });
-  return lit;
+function toRectangles(grid: string[][]) {
+  return grid.flatMap((row, y) => rowRectangles(row, y));
 }
 
-const FRAMES = GRIDS.map(rectangles);
+function rowRectangles(row: string[], y: number) {
+  const rectangles: Rect[] = [];
+  let x = 0;
+  while (x < row.length) {
+    if (row[x] === SOLID) {
+      // One rectangle per unbroken run, rather than one per cell.
+      const start = x;
+      while (row[x] === SOLID) x += 1;
+      rectangles.push([
+        start * CELL_WIDTH,
+        y * CELL_HEIGHT,
+        (x - start) * CELL_WIDTH,
+        CELL_HEIGHT,
+      ]);
+      continue;
+    }
+    for (const [left, top, width, height] of BOX[row[x]] ?? []) {
+      rectangles.push([
+        x * CELL_WIDTH + left,
+        y * CELL_HEIGHT + top,
+        width,
+        height,
+      ]);
+    }
+    x += 1;
+  }
+  return rectangles;
+}
 
-function draw(rects: Rect[]) {
-  return rects.map(([x, y, width, height]) => (
+const FRAMES = GRIDS.map(toRectangles);
+
+function draw(rectangles: Rect[]) {
+  return rectangles.map(([x, y, width, height]) => (
     <rect
       key={`${x}-${y}-${width}`}
       x={x}
@@ -173,7 +192,7 @@ export function CliLogo() {
   return (
     <svg
       className="cli-logo"
-      viewBox={`0 0 ${COLUMNS * W} ${ROWS * H}`}
+      viewBox={`0 0 ${COLUMNS * CELL_WIDTH} ${ROWS * CELL_HEIGHT}`}
       role="img"
       aria-label="Piramid"
       shapeRendering="crispEdges"

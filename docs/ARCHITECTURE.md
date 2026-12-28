@@ -134,9 +134,9 @@ their wire shapes in `services/api`, and conversion. `state` holds `AppState`, w
 collection manager, the embeddings manager, the optional GPU manager and the optional inference
 manager.
 
-`apps/cli` has two targets. The binary, `main.rs`, parses arguments, loads configuration, opens the
-GPU and loads the model at boot, starts the server, and ends the process on failure; it is the only
-code that may. The library holds the terminal console and the support bundle, so their tests can
+`apps/cli` has two targets. The binary parses arguments and loads configuration in `main.rs`, opens
+the GPU, loads the model and starts the server in `server.rs`, and ends the process on failure; it is
+the only code that may. The library holds the terminal console and the support bundle, so their tests can
 reach them, and the `piramid` umbrella re-exports of the engine crates.
 
 ## The dependency rule
@@ -716,6 +716,40 @@ generation arrive as a `Failed` event and are rendered inside the stream.
    configuration.
 10. The engine thread alone owns the loaded model, the scheduler and the KV page pool. Everything
     else reaches them through the command channel and receives results as events.
+
+## How the code is written
+
+The same rules hold in every crate, so a file you have not read yet looks like the ones you have.
+
+**A file reads from top to bottom.** A `//!` line that says what it is for, then imports (the
+standard library, other crates, our own modules), constants, types, public functions, and the
+helpers they call. `mod.rs` says what the folder holds and re-exports it.
+
+**A function does one thing and its name is a verb.**
+
+| Verb | Meaning |
+|---|---|
+| `get`, `find`, `list` | one that must exist, one that may not, many |
+| `load`, `read`, `fetch` | from disk into memory, a file or a reading, over the network |
+| `build_`, `parse_`, `render_` | make a value, text to a value, a value to text |
+| `to_`, `x_to_y` | convert between two shapes |
+| `validate_` | check a value somebody gave us |
+| `ensure_` | check that the system is in the right state |
+| `require_` | return the thing, or the error that says it is missing |
+| `on_` | react to an event |
+| `is_`, `has_` | a question with a yes or no answer |
+| `x_error` | build the error for x |
+
+**One thing has one name.** An error is `error`, never `e` or `err`. Names are written out: `config`,
+`request`, `response`, `message`, `index`. `collection_name` is the text and `collection` is the
+opened collection. Numbers carry their unit: `_bytes`, `_ms`, `_secs`. A resource has the same name
+in the handler, the service and the wire shape.
+
+**A long function is a list of steps.** When a function grows past one screen, each step becomes a
+function with a name, and the first function shows only the order. Three or more values that always
+travel together become a struct. A number with a meaning becomes a constant.
+
+**The easy form wins.** A `for` loop or a `match` is better than a chain that needs to be decoded.
 
 ## Where new code goes
 

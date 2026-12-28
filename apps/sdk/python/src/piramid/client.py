@@ -89,19 +89,19 @@ class Piramid:
 
     def collection(self, name: str) -> Collection:
         """One collection's summary."""
-        return self._request("GET", f"/api/collections/{_seg(name)}")
+        return self._request("GET", _collection_path(name))
 
     def delete_collection(self, name: str) -> bool:
         """Deletes a collection and its files."""
-        return self._request("DELETE", f"/api/collections/{_seg(name)}")["deleted"]
+        return self._request("DELETE", _collection_path(name))["deleted"]
 
     def count(self, collection: str) -> int:
         """How many documents a collection holds."""
-        return self._request("GET", f"/api/collections/{_seg(collection)}/count")["count"]
+        return self._request("GET", _collection_path(collection, "count"))["count"]
 
     def compact(self, collection: str) -> CompactResult:
         """Rewrites a collection's record store without deleted documents."""
-        return self._request("POST", f"/api/collections/{_seg(collection)}/compact")
+        return self._request("POST", _collection_path(collection, "compact"))
 
     # Documents
 
@@ -115,7 +115,7 @@ class Piramid:
         body: Dict[str, Any] = {"texts": list(texts)}
         if metadata is not None:
             body["metadata"] = list(metadata)
-        return self._request("POST", f"/api/collections/{_seg(collection)}/embed", body)
+        return self._request("POST", _collection_path(collection, "embed"), body)
 
     def insert(
         self,
@@ -127,13 +127,13 @@ class Piramid:
     ) -> InsertResult:
         """Stores documents with vectors computed by the caller."""
         body: Dict[str, Any] = {
-            "vectors": [list(v) for v in vectors],
+            "vectors": [list(vector) for vector in vectors],
             "texts": list(texts),
             "normalize": normalize,
         }
         if metadata is not None:
             body["metadata"] = list(metadata)
-        return self._request("POST", f"/api/collections/{_seg(collection)}/vectors", body)
+        return self._request("POST", _collection_path(collection, "vectors"), body)
 
     def upsert(
         self,
@@ -150,25 +150,25 @@ class Piramid:
             body["metadata"] = dict(metadata)
         if id is not None:
             body["id"] = id
-        return self._request("POST", f"/api/collections/{_seg(collection)}/upsert", body)
+        return self._request("POST", _collection_path(collection, "upsert"), body)
 
     def get(self, collection: str, id: str) -> Document:
         """One document by id."""
-        return self._request("GET", f"/api/collections/{_seg(collection)}/vectors/{_seg(id)}")
+        return self._request("GET", _collection_path(collection, "vectors", id))
 
     def list(self, collection: str, limit: int = 100, offset: int = 0) -> List[Document]:
         """A page of a collection's documents."""
         return self._request(
             "GET",
-            f"/api/collections/{_seg(collection)}/vectors",
+            _collection_path(collection, "vectors"),
             params={"limit": limit, "offset": offset},
         )
 
     def delete(self, collection: str, ids: Sequence[str]) -> int:
         """Deletes documents by id and returns how many were deleted."""
-        return self._request(
-            "DELETE", f"/api/collections/{_seg(collection)}/vectors", {"ids": list(ids)}
-        )["deleted_count"]
+        body = {"ids": list(ids)}
+        response = self._request("DELETE", _collection_path(collection, "vectors"), body)
+        return response["deleted_count"]
 
     # Search
 
@@ -180,12 +180,10 @@ class Piramid:
         filter: Optional[Filter] = None,
     ) -> List[List[Hit]]:
         """The best k documents for each query vector."""
-        body: Dict[str, Any] = {"vectors": [list(v) for v in vectors], "k": k}
+        body: Dict[str, Any] = {"vectors": [list(vector) for vector in vectors], "k": k}
         if filter is not None:
             body["filter"] = filter
-        return self._request("POST", f"/api/collections/{_seg(collection)}/search", body)[
-            "results"
-        ]
+        return self._request("POST", _collection_path(collection, "search"), body)["results"]
 
     def search_text(
         self,
@@ -198,9 +196,9 @@ class Piramid:
         body: Dict[str, Any] = {"query": query, "k": k}
         if filter is not None:
             body["filter"] = filter
-        results = self._request(
-            "POST", f"/api/collections/{_seg(collection)}/search/text", body
-        )["results"]
+        response = self._request("POST", _collection_path(collection, "search", "text"), body)
+        # one query asked, so one list of hits comes back.
+        results = response["results"]
         return results[0] if results else []
 
     # Generation
@@ -237,27 +235,7 @@ class Piramid:
             if not response.is_success:
                 response.read()
                 raise PiramidError.from_response(response)
-            # the server sends lines like this:
-            # event: token
-            # data: {"text": "hi"}
-            # (empty line)
-            # so collect until the empty line comes, then one event is complete.
-            event = "message"
-            data: List[str] = []
-            for line in response.iter_lines():
-                if line.startswith("event:"):
-                    event = line[6:].strip()
-                elif line.startswith("data:"):
-                    data.append(line[5:].lstrip())
-                elif line == "" and data:
-                    payload = json.loads("\n".join(data))
-                    if event == "error":
-                        # when the stream starts the status 200 is already sent, we cant take it
-                        # back. so an error in the middle comes as an event, and we turn it into
-                        # an exception here.
-                        raise PiramidError(payload.get("error", "generation failed"), 500)
-                    yield {"event": event, "data": payload}
-                    event, data = "message", []
+            yield from _read_events(response.iter_lines())
 
     # Transport
 
@@ -274,11 +252,41 @@ class Piramid:
         return response.json()
 
 
-def _seg(value: str) -> str:
+def _collection_path(collection: str, *parts: str) -> str:
+    """The path of a collection, or of something inside it."""
+    segments = [_escape_segment(part) for part in (collection, *parts)]
+    return "/api/collections/" + "/".join(segments)
+
+
+def _escape_segment(value: str) -> str:
     """A path segment with reserved characters escaped."""
     # a collection called "a/b" would become two parts of the path and hit a completely different
     # route. so the slash gets escaped.
     return httpx.URL("/" + value).raw_path.decode()[1:].replace("/", "%2F")
+
+
+def _read_events(lines: Iterator[str]) -> Iterator[StreamEvent]:
+    """The events of a server-sent event stream. An error event is raised."""
+    # the server sends lines like this:
+    # event: token
+    # data: {"text": "hi"}
+    # (empty line)
+    # so collect until the empty line comes, then one event is complete.
+    event = "message"
+    data: List[str] = []
+    for line in lines:
+        if line.startswith("event:"):
+            event = line.removeprefix("event:").strip()
+        elif line.startswith("data:"):
+            data.append(line.removeprefix("data:").lstrip())
+        elif line == "" and data:
+            payload = json.loads("\n".join(data))
+            if event == "error":
+                # when the stream starts the status 200 is already sent, we cant take it back. so
+                # an error in the middle comes as an event, and we turn it into an exception here.
+                raise PiramidError(payload.get("error", "generation failed"), 500)
+            yield {"event": event, "data": payload}
+            event, data = "message", []
 
 
 def _generate_body(
@@ -295,7 +303,7 @@ def _generate_body(
         raise ValueError("give exactly one of messages or prompt")
     body: Dict[str, Any] = {"stream": stream, **sampling}
     if messages is not None:
-        body["messages"] = [dict(m) for m in messages]
+        body["messages"] = [dict(message) for message in messages]
     else:
         body["prompt"] = prompt
     if collection is not None:

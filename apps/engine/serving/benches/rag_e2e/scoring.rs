@@ -52,7 +52,7 @@ pub fn decode_tokens_per_second(
     // the race.
     let decoded = completion_tokens.checked_sub(1).filter(|n| *n > 0)?;
     let seconds = total.checked_sub(first)?.as_secs_f64();
-    (seconds > 0.0).then(|| decoded as f64 / seconds)
+    (seconds > 0.0).then_some(decoded as f64 / seconds)
 }
 
 /// The q quantile of values, from 0 to 1, interpolated linearly between ranks. None when empty.
