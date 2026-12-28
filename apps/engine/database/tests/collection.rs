@@ -6,17 +6,14 @@
 //! Collections: storage, persistence, WAL, checkpoints, resident state, metric and compaction.
 
 use std::fs;
-use {
-    piramid_core::config::CollectionConfig,
-    piramid_core::config::MemoryConfig,
-    piramid_core::metadata::metadata,
-    piramid_core::Document,
-    piramid_database::search::SearchParams,
-    piramid_database::storage::SidecarManager,
-    piramid_database::Collection,
-    piramid_database::{compact, CollectionOpenOptions},
-    piramid_hardware::compute::Metric,
-};
+
+use piramid_core::config::{CollectionConfig, MemoryConfig};
+use piramid_core::metadata::metadata;
+use piramid_core::Document;
+use piramid_database::search::SearchParams;
+use piramid_database::storage::SidecarManager;
+use piramid_database::{compact, Collection, CollectionOpenOptions};
+use piramid_hardware::compute::Metric;
 
 fn ensure_test_dir() {
     let _ = fs::create_dir_all(env!("CARGO_TARGET_TMPDIR"));
@@ -157,7 +154,7 @@ fn batch_search_multi_queries() {
         vec![9.0, 0.0, 0.0],
     ];
     let results = storage
-        .search_batch_with(&queries, 2, Metric::Cosine, SearchParams::default())
+        .search_batch(&queries, 2, Metric::Cosine, SearchParams::default())
         .unwrap();
     assert_eq!(results.len(), 3);
     assert!(results.iter().all(|hits| !hits.is_empty()));

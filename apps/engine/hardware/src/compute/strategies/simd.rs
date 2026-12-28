@@ -14,14 +14,19 @@ use wide::f32x8;
 use crate::compute::error::ComputeResult;
 use crate::compute::kernels::{check_batch_shape, check_pair_shape, DistanceKernels};
 use crate::compute::mode::ExecutionMode;
+use crate::compute::strategies::rows::score_rows;
+use crate::compute::strategies::scalar::cosine_from_parts;
 
 /// SIMD CPU kernels.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SimdStrategy;
 
-/// Load an 8-element chunk into a lane vector. Panics on a chunk shorter than 8.
+/// Numbers handled per step.
+const LANES: usize = 8;
+
+/// Load a chunk of [LANES] numbers into a lane vector. Panics on a shorter chunk.
 #[inline(always)]
-fn load(chunk: &[f32]) -> f32x8 {
+fn load_lanes(chunk: &[f32]) -> f32x8 {
     f32x8::new([
         chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
     ])
@@ -29,47 +34,49 @@ fn load(chunk: &[f32]) -> f32x8 {
 
 // the result can be a tiny bit different from scalar. floats are rounded after every plus, so
 // adding in a different order gives slightly different rounding. thats normal, not a bug.
-/// Sum the lanes of an accumulator.
+/// Add the lanes together into one number.
 #[inline(always)]
-fn total(lanes: f32x8) -> f32 {
+fn sum_lanes(lanes: f32x8) -> f32 {
     lanes.to_array().iter().sum()
 }
+
+// all four functions below read the same way: the *_lanes variable collects 8 sums, then its
+// folded into one number, then the numbers that did not fill
+// a tray are added one by one.
 
 /// Sum of squares of a vector.
 #[inline(always)]
 pub(super) fn norm_squared(a: &[f32]) -> f32 {
-    let mut sum = f32x8::splat(0.0);
-    let chunks = a.chunks_exact(8);
-    let rem = chunks.remainder();
-    for chunk in chunks {
-        let v = load(chunk);
-        sum += v * v;
+    let a_chunks = a.chunks_exact(LANES);
+    let a_rest = a_chunks.remainder();
+    let mut norm_lanes = f32x8::splat(0.0);
+    for a_chunk in a_chunks {
+        let x = load_lanes(a_chunk);
+        norm_lanes += x * x;
     }
-    let mut result = total(sum);
-    for &x in rem {
-        result += x * x;
+    let mut norm = sum_lanes(norm_lanes);
+    for &x in a_rest {
+        norm += x * x;
     }
-    result
+    norm
 }
 
 /// Inner product of a and b, and the sum of squares of b, in one pass.
 #[inline(always)]
 pub(super) fn dot_and_norm_squared(a: &[f32], b: &[f32]) -> (f32, f32) {
-    let mut dot_sum = f32x8::splat(0.0);
-    let mut norm_sum = f32x8::splat(0.0);
-    let a_chunks = a.chunks_exact(8);
-    let b_chunks = b.chunks_exact(8);
-    let a_rem = a_chunks.remainder();
-    let b_rem = b_chunks.remainder();
-    for (ca, cb) in a_chunks.zip(b_chunks) {
-        let va = load(ca);
-        let vb = load(cb);
-        dot_sum += va * vb;
-        norm_sum += vb * vb;
+    let (a_chunks, b_chunks) = (a.chunks_exact(LANES), b.chunks_exact(LANES));
+    let (a_rest, b_rest) = (a_chunks.remainder(), b_chunks.remainder());
+    let mut dot_lanes = f32x8::splat(0.0);
+    let mut norm_lanes = f32x8::splat(0.0);
+    for (a_chunk, b_chunk) in a_chunks.zip(b_chunks) {
+        let x = load_lanes(a_chunk);
+        let y = load_lanes(b_chunk);
+        dot_lanes += x * y;
+        norm_lanes += y * y;
     }
-    let mut dot = total(dot_sum);
-    let mut norm_b = total(norm_sum);
-    for (&x, &y) in a_rem.iter().zip(b_rem) {
+    let mut dot = sum_lanes(dot_lanes);
+    let mut norm_b = sum_lanes(norm_lanes);
+    for (&x, &y) in a_rest.iter().zip(b_rest) {
         dot += x * y;
         norm_b += y * y;
     }
@@ -79,50 +86,35 @@ pub(super) fn dot_and_norm_squared(a: &[f32], b: &[f32]) -> (f32, f32) {
 /// Inner product of a and b.
 #[inline(always)]
 pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
-    let mut sum = f32x8::splat(0.0);
-    let a_chunks = a.chunks_exact(8);
-    let b_chunks = b.chunks_exact(8);
-    let a_rem = a_chunks.remainder();
-    let b_rem = b_chunks.remainder();
-    for (ca, cb) in a_chunks.zip(b_chunks) {
-        sum += load(ca) * load(cb);
+    let (a_chunks, b_chunks) = (a.chunks_exact(LANES), b.chunks_exact(LANES));
+    let (a_rest, b_rest) = (a_chunks.remainder(), b_chunks.remainder());
+    let mut dot_lanes = f32x8::splat(0.0);
+    for (a_chunk, b_chunk) in a_chunks.zip(b_chunks) {
+        dot_lanes += load_lanes(a_chunk) * load_lanes(b_chunk);
     }
-    let mut result = total(sum);
-    for (&x, &y) in a_rem.iter().zip(b_rem) {
-        result += x * y;
+    let mut dot = sum_lanes(dot_lanes);
+    for (&x, &y) in a_rest.iter().zip(b_rest) {
+        dot += x * y;
     }
-    result
+    dot
 }
 
 /// Squared L2 distance between a and b.
 #[inline(always)]
 pub(super) fn euclidean_squared(a: &[f32], b: &[f32]) -> f32 {
-    let mut sum = f32x8::splat(0.0);
-    let a_chunks = a.chunks_exact(8);
-    let b_chunks = b.chunks_exact(8);
-    let a_rem = a_chunks.remainder();
-    let b_rem = b_chunks.remainder();
-    for (ca, cb) in a_chunks.zip(b_chunks) {
-        let diff = load(ca) - load(cb);
-        sum += diff * diff;
+    let (a_chunks, b_chunks) = (a.chunks_exact(LANES), b.chunks_exact(LANES));
+    let (a_rest, b_rest) = (a_chunks.remainder(), b_chunks.remainder());
+    let mut distance_lanes = f32x8::splat(0.0);
+    for (a_chunk, b_chunk) in a_chunks.zip(b_chunks) {
+        let diff = load_lanes(a_chunk) - load_lanes(b_chunk);
+        distance_lanes += diff * diff;
     }
-    let mut result = total(sum);
-    for (&x, &y) in a_rem.iter().zip(b_rem) {
+    let mut distance = sum_lanes(distance_lanes);
+    for (&x, &y) in a_rest.iter().zip(b_rest) {
         let diff = x - y;
-        result += diff * diff;
+        distance += diff * diff;
     }
-    result
-}
-
-/// Cosine from an inner product and the two sums of squares; NaN when either norm is zero.
-#[inline(always)]
-pub(super) fn cosine_from_parts(dot: f32, norm_a: f32, norm_b: f32) -> f32 {
-    let denominator = norm_a.sqrt() * norm_b.sqrt();
-    if denominator == 0.0 {
-        f32::NAN
-    } else {
-        dot / denominator
-    }
+    distance
 }
 
 impl DistanceKernels for SimdStrategy {
@@ -168,10 +160,10 @@ impl DistanceKernels for SimdStrategy {
     ) -> ComputeResult<()> {
         check_batch_shape(query, candidates, dim, out)?;
         let norm_query = norm_squared(query);
-        for (row, slot) in candidates.chunks_exact(dim).zip(out.iter_mut()) {
+        score_rows(candidates, dim, out, |row| {
             let (dot, norm_row) = dot_and_norm_squared(query, row);
-            *slot = cosine_from_parts(dot, norm_query, norm_row);
-        }
+            cosine_from_parts(dot, norm_query, norm_row)
+        });
         Ok(())
     }
 
@@ -183,9 +175,7 @@ impl DistanceKernels for SimdStrategy {
         out: &mut [f32],
     ) -> ComputeResult<()> {
         check_batch_shape(query, candidates, dim, out)?;
-        for (row, slot) in candidates.chunks_exact(dim).zip(out.iter_mut()) {
-            *slot = dot(query, row);
-        }
+        score_rows(candidates, dim, out, |row| dot(query, row));
         Ok(())
     }
 
@@ -197,9 +187,9 @@ impl DistanceKernels for SimdStrategy {
         out: &mut [f32],
     ) -> ComputeResult<()> {
         check_batch_shape(query, candidates, dim, out)?;
-        for (row, slot) in candidates.chunks_exact(dim).zip(out.iter_mut()) {
-            *slot = euclidean_squared(query, row).sqrt();
-        }
+        score_rows(candidates, dim, out, |row| {
+            euclidean_squared(query, row).sqrt()
+        });
         Ok(())
     }
 }

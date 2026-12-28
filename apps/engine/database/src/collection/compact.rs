@@ -12,13 +12,25 @@
 
 use std::collections::HashMap;
 
+use piramid_core::error::Result;
+
 use super::Collection;
 use crate::storage::record_store::RecordStore;
 use crate::storage::sidecars::{
     remove_if_present, replace_file, sync_parent_dir, tmp_path, write_atomic, EntryPointer,
 };
 use crate::storage::SidecarManager;
-use piramid_core::error::Result;
+
+/// What a compaction kept and reclaimed.
+#[derive(Debug)]
+pub struct CompactStats {
+    /// Live documents rewritten into the new record file.
+    pub documents: usize,
+    /// Bytes of records in the data file before compaction, dead entries included.
+    pub bytes_before: u64,
+    /// Bytes of records in the data file after compaction.
+    pub bytes_after: u64,
+}
 
 /// Compacts a collection by rewriting its live documents into a fresh record file.
 pub fn compact(collection: &mut Collection) -> Result<CompactStats> {
@@ -30,19 +42,7 @@ pub fn compact(collection: &mut Collection) -> Result<CompactStats> {
     let bytes_before = collection.record_store.used_bytes();
     super::checkpoint::checkpoint(collection)?;
 
-    let compact_path = sidecars.compact_path();
-    let mut compacted = RecordStore::open(&compact_path, &collection.config, &HashMap::new())?;
-    let mut offsets = HashMap::with_capacity(collection.offsets.len());
-    for (id, pointer) in &collection.offsets {
-        let document = collection.record_store.read_document(pointer)?;
-        let moved = compacted.append(&RecordStore::encode_document(&document)?)?;
-        offsets.insert(*id, moved);
-    }
-    compacted.sync()?;
-    drop(compacted);
-    sync_parent_dir(&compact_path)?;
-    sidecars.save_compact_offsets(&offsets)?;
-
+    let offsets = write_compacted(collection, &sidecars)?;
     let adopted = write_atomic(&sidecars.compact_commit_path(), &[])
         .and_then(|()| adopt_committed(collection, offsets));
     if let Err(error) = adopted {
@@ -64,6 +64,26 @@ pub fn compact(collection: &mut Collection) -> Result<CompactStats> {
         bytes_before,
         bytes_after: collection.record_store.used_bytes(),
     })
+}
+
+/// Copies every live document to a new record file, with its offsets beside it, and returns them.
+fn write_compacted(
+    collection: &Collection,
+    sidecars: &SidecarManager<'_>,
+) -> Result<HashMap<uuid::Uuid, EntryPointer>> {
+    let compact_path = sidecars.compact_path();
+    let mut compacted = RecordStore::open(&compact_path, &collection.config, &HashMap::new())?;
+    let mut offsets = HashMap::with_capacity(collection.offsets.len());
+    for (id, pointer) in &collection.offsets {
+        let document = collection.record_store.read_document(pointer)?;
+        let moved = compacted.append(&RecordStore::encode_document(&document)?)?;
+        offsets.insert(*id, moved);
+    }
+    compacted.sync()?;
+    drop(compacted);
+    sync_parent_dir(&compact_path)?;
+    sidecars.save_compact_offsets(&offsets)?;
+    Ok(offsets)
 }
 
 /// Finishes the committed compaction on disk and points the collection at the compacted files.
@@ -119,15 +139,4 @@ fn discard_uncommitted(sidecars: &SidecarManager<'_>) -> Result<()> {
         remove_if_present(&path)?;
     }
     Ok(())
-}
-
-/// What a compaction kept and reclaimed.
-#[derive(Debug)]
-pub struct CompactStats {
-    /// Live documents rewritten into the new record file.
-    pub documents: usize,
-    /// Bytes of records in the data file before compaction, dead entries included.
-    pub bytes_before: u64,
-    /// Bytes of records in the data file after compaction.
-    pub bytes_after: u64,
 }

@@ -1,13 +1,13 @@
 //! The OpenAI embeddings wire format; works with any server speaking the same protocol.
 
 use async_trait::async_trait;
-use reqwest::Client;
-use serde::Deserialize;
-use std::time::Duration;
-
-use crate::embeddings::embedder::{Embedder, EmbeddingResponse, EmbeddingResult};
 use piramid_core::config::{EmbeddingConfig, DEFAULT_OPENAI_BASE_URL};
 use piramid_core::error::embedding::EmbeddingError;
+use reqwest::Client;
+use serde::Deserialize;
+
+use super::http;
+use crate::embeddings::embedder::{Embedder, EmbeddingResponse, EmbeddingResult};
 
 /// Embeds text through an endpoint speaking the OpenAI embeddings format.
 pub struct OpenAIEmbedder {
@@ -19,16 +19,6 @@ pub struct OpenAIEmbedder {
 }
 
 impl OpenAIEmbedder {
-    // our three fields go in last, so they win.
-    /// The JSON body for one text: the configured options, then the fields the provider sets.
-    pub fn request_body(&self, text: &str) -> serde_json::Map<String, serde_json::Value> {
-        let mut request = self.options.clone();
-        request.insert("model".into(), self.model.clone().into());
-        request.insert("input".into(), text.into());
-        request.insert("encoding_format".into(), "float".into());
-        request
-    }
-
     /// A client for the configured model; unset base_url falls back to the OpenAI endpoint.
     pub fn new(config: &EmbeddingConfig) -> EmbeddingResult<Self> {
         let base_url = config
@@ -36,17 +26,8 @@ impl OpenAIEmbedder {
             .clone()
             .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_string());
 
-        let client = if let Some(timeout_secs) = config.timeout {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(timeout_secs))
-                .build()
-                .map_err(|e| EmbeddingError::RequestFailed(e.to_string()))?
-        } else {
-            Client::new()
-        };
-
         Ok(Self {
-            client,
+            client: http::build_client(config)?,
             api_key: config.api_key.clone(),
             model: config.model.clone(),
             base_url,
@@ -55,50 +36,37 @@ impl OpenAIEmbedder {
                 .map_err(EmbeddingError::ConfigError)?,
         })
     }
+
+    // our three fields go in last, so they win.
+    /// The JSON body for one text: the configured options, then the fields the provider sets.
+    pub fn request_body(&self, text: &str) -> serde_json::Map<String, serde_json::Value> {
+        let mut body = self.options.clone();
+        body.insert("model".into(), self.model.clone().into());
+        body.insert("input".into(), text.into());
+        body.insert("encoding_format".into(), "float".into());
+        body
+    }
 }
 
 #[async_trait]
 impl Embedder for OpenAIEmbedder {
     async fn embed(&self, text: &str) -> EmbeddingResult<EmbeddingResponse> {
-        let request = self.request_body(text);
-
-        let mut post = self
+        let mut request = self
             .client
             .post(&self.base_url)
-            .header("Content-Type", "application/json")
-            .json(&request);
+            .json(&self.request_body(text));
         if let Some(key) = &self.api_key {
-            post = post.header("Authorization", format!("Bearer {key}"));
+            request = request.header("Authorization", format!("Bearer {key}"));
         }
+        let response: OpenAIEmbeddingResponse = http::send_json(request, status_error).await?;
 
-        let response = post
-            .send()
-            .await
-            .map_err(|e| EmbeddingError::RequestFailed(e.to_string()))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let error_text = response
-                .text()
-                .await
-                .unwrap_or_else(|error| format!("<body unreadable: {error}>"));
-
-            return Err(status_error(status, error_text));
-        }
-
-        let api_response: OpenAIEmbeddingResponse = response
-            .json()
-            .await
-            .map_err(|e| EmbeddingError::InvalidResponse(e.to_string()))?;
-
-        let first_embedding = api_response.data.first().ok_or_else(|| {
+        let first = response.data.into_iter().next().ok_or_else(|| {
             EmbeddingError::InvalidResponse("No embeddings in response".to_string())
         })?;
-
         Ok(EmbeddingResponse {
-            embedding: first_embedding.embedding.clone(),
-            tokens: Some(api_response.usage.total_tokens),
-            model: api_response.model,
+            embedding: first.embedding,
+            tokens: Some(response.usage.total_tokens),
+            model: response.model,
         })
     }
 

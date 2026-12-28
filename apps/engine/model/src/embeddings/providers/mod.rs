@@ -1,6 +1,7 @@
 //! The embedding providers this build can construct.
 
 mod factory;
+mod http;
 pub mod ollama;
 pub mod openai;
 

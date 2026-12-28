@@ -1,5 +1,6 @@
 //! The resident state of one collection, behind one entry point: [ResidentManager].
 
+mod kmeans;
 mod manager;
 mod metadata_store;
 mod partitions;

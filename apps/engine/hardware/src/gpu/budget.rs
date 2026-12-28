@@ -84,11 +84,37 @@ pub struct PoolUsage {
 
 #[derive(Debug)]
 struct Accounts {
-    usable: u64,
-    shared: bool,
-    capacity: [u64; 3],
-    used: [AtomicU64; 3],
-    total_used: AtomicU64,
+    usable_bytes: u64,
+    is_shared: bool,
+    // one entry per pool, in the order of MemoryPool::index.
+    capacity_bytes: [u64; 3],
+    used_bytes: [AtomicU64; 3],
+    total_used_bytes: AtomicU64,
+}
+
+impl Accounts {
+    // shared: everybody takes from the same pot, so the total is what counts. split: every pool
+    // has its own pot. after this function nobody has to ask which of the two it is.
+    /// The counter a pool draws from, and the most that counter may reach.
+    fn counter_and_limit(&self, pool: MemoryPool) -> (&AtomicU64, u64) {
+        if self.is_shared {
+            (&self.total_used_bytes, self.usable_bytes)
+        } else {
+            (
+                &self.used_bytes[pool.index()],
+                self.capacity_bytes[pool.index()],
+            )
+        }
+    }
+
+    /// The other counter, the one no limit is held against. It is only there to be reported.
+    fn reporting_counter(&self, pool: MemoryPool) -> &AtomicU64 {
+        if self.is_shared {
+            &self.used_bytes[pool.index()]
+        } else {
+            &self.total_used_bytes
+        }
+    }
 }
 
 /// The device memory budget of one device, shared by everything that allocates on it.
@@ -122,11 +148,25 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.accounts.used[self.pool.index()].fetch_sub(self.bytes, Ordering::Relaxed);
+        self.accounts.used_bytes[self.pool.index()].fetch_sub(self.bytes, Ordering::Relaxed);
         self.accounts
-            .total_used
+            .total_used_bytes
             .fetch_sub(self.bytes, Ordering::Relaxed);
     }
+}
+
+/// Divide the usable bytes between the pools, refusing shares that give away more than there is.
+fn split_by_shares(usable_bytes: u64, shares: PoolShares) -> GpuResult<[u64; 3]> {
+    let shares = [shares.weights, shares.kv_cache, shares.vectors];
+    let each_is_valid = shares.iter().all(|share| (0.0..=1.0).contains(share));
+    // a tiny bit over 1.0 is fine, thats only float rounding.
+    let sum_is_valid = shares.iter().sum::<f32>() <= 1.0 + 1e-6;
+    if !each_is_valid || !sum_is_valid {
+        return Err(GpuError::Allocation(format!(
+            "pool shares {shares:?} must each be within 0 and 1 and sum to at most 1"
+        )));
+    }
+    Ok(shares.map(|share| (usable_bytes as f64 * f64::from(share)) as u64))
 }
 
 impl DeviceBudget {
@@ -135,75 +175,47 @@ impl DeviceBudget {
         let ceiling = settings
             .limit_bytes
             .map_or(total_bytes, |limit| limit.min(total_bytes));
-        let usable = ceiling.checked_sub(settings.reserve_bytes).ok_or_else(|| {
+        let usable_bytes = ceiling.checked_sub(settings.reserve_bytes).ok_or_else(|| {
             GpuError::Allocation(format!(
                 "reserve of {} bytes exceeds the {ceiling} byte budget",
                 settings.reserve_bytes
             ))
         })?;
-        let (shared, capacity) = match settings.shares {
+        let capacity_bytes = match settings.shares {
             // no shares -> everybody takes from the same pot, first come first served.
-            None => (true, [usable; 3]),
-            Some(shares) => {
-                let parts = [shares.weights, shares.kv_cache, shares.vectors];
-                if parts.iter().any(|share| !(0.0..=1.0).contains(share))
-                    || parts.iter().sum::<f32>() > 1.0 + 1e-6
-                {
-                    return Err(GpuError::Allocation(format!(
-                        "pool shares {parts:?} must each be within 0 and 1 and sum to at most 1"
-                    )));
-                }
-                (
-                    false,
-                    parts.map(|share| (usable as f64 * f64::from(share)) as u64),
-                )
-            }
+            None => [usable_bytes; 3],
+            Some(shares) => split_by_shares(usable_bytes, shares)?,
         };
         Ok(Self {
             accounts: Arc::new(Accounts {
-                usable,
-                shared,
-                capacity,
-                used: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
-                total_used: AtomicU64::new(0),
+                usable_bytes,
+                is_shared: settings.shares.is_none(),
+                capacity_bytes,
+                used_bytes: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+                total_used_bytes: AtomicU64::new(0),
             }),
         })
     }
 
     /// Bytes the budget covers after the reserve.
     pub fn usable_bytes(&self) -> u64 {
-        self.accounts.usable
+        self.accounts.usable_bytes
     }
 
     /// Whether every pool draws from one shared budget.
     pub fn is_shared(&self) -> bool {
-        self.accounts.shared
+        self.accounts.is_shared
     }
 
     /// Bytes a pool can still take.
     pub fn available(&self, pool: MemoryPool) -> u64 {
-        let accounts = &self.accounts;
-        if accounts.shared {
-            accounts
-                .usable
-                .saturating_sub(accounts.total_used.load(Ordering::Relaxed))
-        } else {
-            accounts.capacity[pool.index()]
-                .saturating_sub(accounts.used[pool.index()].load(Ordering::Relaxed))
-        }
+        let (counter, limit) = self.accounts.counter_and_limit(pool);
+        limit.saturating_sub(counter.load(Ordering::Relaxed))
     }
 
     /// Hold bytes in a pool, or refuse when the pool cannot take them.
     pub fn reserve(&self, pool: MemoryPool, bytes: u64) -> GpuResult<Reservation> {
-        let accounts = &self.accounts;
-        let (counter, limit) = if accounts.shared {
-            (&accounts.total_used, accounts.usable)
-        } else {
-            (
-                &accounts.used[pool.index()],
-                accounts.capacity[pool.index()],
-            )
-        };
+        let (counter, limit) = self.accounts.counter_and_limit(pool);
         let mut current = counter.load(Ordering::Relaxed);
         loop {
             let Some(next) = current.checked_add(bytes).filter(|next| *next <= limit) else {
@@ -223,13 +235,11 @@ impl DeviceBudget {
                 Err(actual) => current = actual,
             }
         }
-        if accounts.shared {
-            accounts.used[pool.index()].fetch_add(bytes, Ordering::Relaxed);
-        } else {
-            accounts.total_used.fetch_add(bytes, Ordering::Relaxed);
-        }
+        self.accounts
+            .reporting_counter(pool)
+            .fetch_add(bytes, Ordering::Relaxed);
         Ok(Reservation {
-            accounts: Arc::clone(accounts),
+            accounts: Arc::clone(&self.accounts),
             pool,
             bytes,
         })
@@ -241,8 +251,8 @@ impl DeviceBudget {
             .iter()
             .map(|&pool| PoolUsage {
                 pool,
-                capacity_bytes: self.accounts.capacity[pool.index()],
-                used_bytes: self.accounts.used[pool.index()].load(Ordering::Relaxed),
+                capacity_bytes: self.accounts.capacity_bytes[pool.index()],
+                used_bytes: self.accounts.used_bytes[pool.index()].load(Ordering::Relaxed),
             })
             .collect()
     }

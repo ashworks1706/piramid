@@ -60,11 +60,12 @@ impl CollectionMetadata {
 
     /// Decode a manifest from its stored bytes, erroring on a legacy, unsupported, or corrupt one.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let header: ManifestHeader = codec::decode_prefix(bytes)
-            .map_err(|e| StorageError::CorruptedData(format!("failed to read manifest: {e}")))?;
+        let header: ManifestHeader = codec::decode_prefix(bytes).map_err(|error| {
+            StorageError::CorruptedData(format!("failed to read manifest: {error}"))
+        })?;
         match header.schema_version {
-            SCHEMA_VERSION => codec::decode(bytes).map_err(|e| {
-                StorageError::CorruptedData(format!("failed to read manifest: {e}")).into()
+            SCHEMA_VERSION => codec::decode(bytes).map_err(|error| {
+                StorageError::CorruptedData(format!("failed to read manifest: {error}")).into()
             }),
             LEGACY_SCHEMA_VERSION => Err(StorageError::LegacyManifest {
                 collection: header.name,

@@ -20,14 +20,15 @@ pub struct LaunchConfig {
 }
 
 impl LaunchConfig {
-    /// One-dimensional geometry covering n elements at the given threads per block.
-    pub fn for_elements(n: usize, block_size: u32) -> GpuResult<Self> {
+    /// One-dimensional geometry covering count elements at the given threads per block.
+    pub fn for_elements(count: usize, block_size: u32) -> GpuResult<Self> {
         if block_size == 0 {
             return Err(GpuError::Launch("block size is zero".to_string()));
         }
-        let blocks = u32::try_from(n.div_ceil(block_size as usize).max(1)).map_err(|e| {
+        let blocks = count.div_ceil(block_size as usize).max(1);
+        let blocks = u32::try_from(blocks).map_err(|error| {
             GpuError::Launch(format!(
-                "{n} elements at block size {block_size} exceed the grid: {e}"
+                "{count} elements at block size {block_size} exceed the grid: {error}"
             ))
         })?;
         Ok(Self {

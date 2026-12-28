@@ -8,14 +8,13 @@
 use std::collections::HashMap;
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use uuid::Uuid;
-
 use piramid_core::metadata::Metadata;
 use piramid_core::Document;
 use piramid_database::search::{search, SearchParams, SearchTarget};
 use piramid_database::storage::{HashMapVectorReader, VectorReader};
 use piramid_database::ResidentManager;
 use piramid_hardware::compute::Metric;
+use uuid::Uuid;
 
 fn rows(count: usize, dim: usize) -> Vec<(Uuid, Vec<f32>)> {
     (0..count)

@@ -3,6 +3,7 @@
 // two places for logs: the screen keeps only the last lines, so the memory doesnt grow forever.
 // the file keeps everything.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -10,6 +11,9 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use crate::console::types::{LogLine, Stream};
+
+/// The most lines a buffer makes room for before it has any.
+const INITIAL_CAPACITY: usize = 1024;
 
 /// Persists console output in one file per unit. The file is unbounded.
 #[derive(Debug)]
@@ -31,16 +35,15 @@ impl LogWriter {
 
     /// Appends and flushes one line to the log file of the unit.
     pub fn append(&mut self, unit: &str, line: &LogLine) -> std::io::Result<()> {
-        let name = log_name(unit);
-        if !self.files.contains_key(&name) {
-            let file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.dir.join(&name))?;
-            self.files.insert(name.clone(), BufWriter::new(file));
-        }
-        let Some(file) = self.files.get_mut(&name) else {
-            return Err(std::io::Error::other("log file was not opened"));
+        let file = match self.files.entry(log_name(unit)) {
+            Entry::Occupied(open) => open.into_mut(),
+            Entry::Vacant(slot) => {
+                let file = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(self.dir.join(slot.key()))?;
+                slot.insert(BufWriter::new(file))
+            }
         };
         let stream = match line.stream {
             Stream::Out => "out",
@@ -61,12 +64,10 @@ impl LogWriter {
 fn log_name(unit: &str) -> String {
     let stem: String = unit
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
-                c
-            } else {
-                '-'
-            }
+        .map(|character| match character {
+            '-' | '_' => character,
+            _ if character.is_ascii_alphanumeric() => character,
+            _ => '-',
         })
         .collect();
     format!("{}.log", stem.trim_matches('-'))
@@ -74,25 +75,25 @@ fn log_name(unit: &str) -> String {
 
 // like a line at the bakery: new ones come in at the back, and when its full the front one has to
 // leave. a VecDeque can do both ends fast, a normal Vec would have to move everything.
-/// Keeps the newest cap lines of one unit.
+/// Keeps the newest max_lines lines of one unit.
 #[derive(Debug)]
 pub struct LogBuffer {
     lines: VecDeque<LogLine>,
-    cap: NonZeroUsize,
+    max_lines: NonZeroUsize,
 }
 
 impl LogBuffer {
-    /// An empty buffer holding at most cap lines.
-    pub fn new(cap: NonZeroUsize) -> Self {
+    /// An empty buffer holding at most max_lines lines.
+    pub fn new(max_lines: NonZeroUsize) -> Self {
         Self {
-            lines: VecDeque::with_capacity(cap.get().min(1024)),
-            cap,
+            lines: VecDeque::with_capacity(max_lines.get().min(INITIAL_CAPACITY)),
+            max_lines,
         }
     }
 
     /// Appends, dropping the oldest line when full.
     pub fn push(&mut self, line: LogLine) {
-        if self.lines.len() == self.cap.get() {
+        if self.lines.len() == self.max_lines.get() {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
@@ -134,6 +135,6 @@ impl LogBuffer {
                     (from + step) % count
                 }
             })
-            .find(|&i| self.lines[i].text.to_lowercase().contains(&needle))
+            .find(|&index| self.lines[index].text.to_lowercase().contains(&needle))
     }
 }

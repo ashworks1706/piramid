@@ -9,7 +9,8 @@
 
 use std::collections::HashMap;
 
-use piramid_core::error::{Result, ServerError, StorageError};
+use piramid_core::error::{Result, StorageError};
+use piramid_core::validation::invalid_request;
 use uuid::Uuid;
 
 use crate::storage::vectors::{VectorReader, VectorSlab};
@@ -53,11 +54,10 @@ impl VectorStore {
         // the first vector decides the width, all the others have to follow.
         let dim = *self.dim.get_or_insert(vector.len());
         if vector.len() != dim {
-            return Err(ServerError::InvalidRequest(format!(
+            return Err(invalid_request(format!(
                 "Vector dimension mismatch: collection holds {dim}, got {}",
                 vector.len()
-            ))
-            .into());
+            )));
         }
         let ordinal = match self.ordinals.get(&id) {
             Some(existing) => *existing,
@@ -77,7 +77,7 @@ impl VectorStore {
     }
 
     /// Resident bytes: the slab, the two id maps and the liveness of each row.
-    pub fn usage_bytes(&self) -> usize {
+    pub fn memory_usage_bytes(&self) -> usize {
         self.slab.len() * std::mem::size_of::<f32>()
             + self.ordinals.len() * (std::mem::size_of::<Uuid>() + std::mem::size_of::<u32>())
             + self.ids.len() * std::mem::size_of::<Uuid>()

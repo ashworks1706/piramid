@@ -1,10 +1,9 @@
 //! The binary encoding of every record and sidecar: bincode, fixed-width little-endian.
 
 use bincode::config::{Configuration, Fixint, LittleEndian, NoLimit};
+use piramid_core::error::{Result, StorageError};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-
-use piramid_core::error::{Result, StorageError};
 
 // one place for this on purpose. if one side writes with a different setting than the other side
 // reads, you dont get an error, you get garbage.

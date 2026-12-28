@@ -48,7 +48,7 @@ impl Question {
 /// Parse one line of the file. Number is the one-based line number used in errors.
 pub fn parse_line(line: &str, number: usize) -> Result<Question, String> {
     let question: Question =
-        serde_json::from_str(line).map_err(|e| format!("dataset line {number}: {e}"))?;
+        serde_json::from_str(line).map_err(|error| format!("dataset line {number}: {error}"))?;
     if question.id.is_empty() {
         return Err(format!("dataset line {number}: id is empty"));
     }

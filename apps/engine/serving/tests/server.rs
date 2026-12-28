@@ -15,7 +15,7 @@ use piramid_hardware::compute::Metric;
 use piramid_model::embeddings::EmbeddingsManager;
 use piramid_serving::http::auth::{bearer_token, key_matches};
 use piramid_serving::http::rate_limit::RateLimit;
-use piramid_serving::http::serve::{check_exposure, serve, shutdown_outcome, ServeError};
+use piramid_serving::http::serve::{ensure_not_exposed, serve, shutdown_outcome, ServeError};
 use piramid_serving::state::AppState;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -478,26 +478,26 @@ fn a_rate_above_one_request_per_nanosecond_is_refused() {
 #[test]
 fn loopback_addresses_serve_without_a_key() {
     let auth = AuthConfig::default();
-    assert!(check_exposure("127.0.0.1:6333".parse().unwrap(), &auth).is_ok());
-    assert!(check_exposure("[::1]:6333".parse().unwrap(), &auth).is_ok());
+    assert!(ensure_not_exposed("127.0.0.1:6333".parse().unwrap(), &auth).is_ok());
+    assert!(ensure_not_exposed("[::1]:6333".parse().unwrap(), &auth).is_ok());
 }
 
 #[test]
 fn an_exposed_address_needs_a_key_or_the_explicit_opt_out() {
     let exposed: SocketAddr = "0.0.0.0:6333".parse().unwrap();
-    assert!(check_exposure(exposed, &AuthConfig::default()).is_err());
+    assert!(ensure_not_exposed(exposed, &AuthConfig::default()).is_err());
 
     let with_key = AuthConfig {
         api_key: Some(ApiKey::new("key".to_string()).unwrap()),
         ..AuthConfig::default()
     };
-    assert!(check_exposure(exposed, &with_key).is_ok());
+    assert!(ensure_not_exposed(exposed, &with_key).is_ok());
 
     let opted_out = AuthConfig {
         allow_unauthenticated: true,
         ..AuthConfig::default()
     };
-    assert!(check_exposure(exposed, &opted_out).is_ok());
+    assert!(ensure_not_exposed(exposed, &opted_out).is_ok());
 }
 
 #[tokio::test]

@@ -30,7 +30,7 @@ impl Library {
             .map_err(|error| error.to_string())?;
         Ok((0..count)
             .map(|index| match self.nvml.device_by_index(index) {
-                Ok(device) => read(index, &device),
+                Ok(device) => read_device(index, &device),
                 Err(error) => {
                     tracing::warn!(
                         target: "piramid::host",
@@ -38,7 +38,7 @@ impl Library {
                         %error,
                         "GPU device could not be opened"
                     );
-                    unmeasured(index)
+                    unmeasured_device(index)
                 }
             })
             .collect())
@@ -46,7 +46,7 @@ impl Library {
 }
 
 /// A device that is present but could not be read.
-fn unmeasured(index: u32) -> GpuReading {
+fn unmeasured_device(index: u32) -> GpuReading {
     GpuReading {
         index,
         name: None,
@@ -60,7 +60,7 @@ fn unmeasured(index: u32) -> GpuReading {
 // some cards dont tell everything. so every value is asked alone, and one missing temperature
 // doesnt cost us the rest.
 /// Reads one device, leaving out each field the driver does not report.
-fn read(index: u32, device: &Device<'_>) -> GpuReading {
+fn read_device(index: u32, device: &Device<'_>) -> GpuReading {
     let memory = device.memory_info().ok();
     GpuReading {
         index,

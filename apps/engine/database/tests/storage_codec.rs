@@ -12,10 +12,9 @@ use std::path::PathBuf;
 use piramid_core::config::CollectionConfig;
 use piramid_core::metadata::{Metadata, MetadataValue};
 use piramid_core::Document;
-use piramid_database::storage::codec;
 use piramid_database::storage::record_store::RecordStore;
 use piramid_database::storage::sidecars::{EntryPointer, SidecarManager};
-use piramid_database::storage::CollectionMetadata;
+use piramid_database::storage::{codec, CollectionMetadata};
 use piramid_hardware::compute::Metric;
 use uuid::Uuid;
 

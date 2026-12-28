@@ -9,14 +9,18 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
 
+use piramid_core::error::{PiramidError, Result};
+
 use super::entry::WalEntry;
-use piramid_core::error::Result;
+
+/// Log format version this build reads and writes.
+const WAL_VERSION: u32 = 1;
+
+/// The first line of a log file.
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 struct WalHeader {
     version: u32,
 }
-
-const WAL_VERSION: u32 = 1;
 
 /// A collection's write-ahead log file, or a stand-in that writes nothing when logging is off.
 pub struct Wal {
@@ -81,25 +85,13 @@ impl Wal {
                 continue;
             }
             if let Ok(header) = serde_json::from_str::<WalHeader>(&line) {
-                if header.version != WAL_VERSION {
-                    return Err(piramid_core::error::PiramidError::other(format!(
-                        "Unsupported WAL version {}, expected {}",
-                        header.version, WAL_VERSION
-                    )));
-                }
+                ensure_supported(&header)?;
                 continue;
             }
             let entry: WalEntry = serde_json::from_str(&line)?;
-            let entry_seq = match &entry {
-                WalEntry::Insert { seq, .. }
-                | WalEntry::Update { seq, .. }
-                | WalEntry::Delete { seq, .. }
-                | WalEntry::Checkpoint { seq, .. } => *seq,
-            };
-            if entry_seq <= min_seq {
-                continue;
+            if entry.seq() > min_seq {
+                entries.push(entry);
             }
-            entries.push(entry);
         }
 
         Ok(entries)
@@ -107,18 +99,9 @@ impl Wal {
 
     /// Appends an entry, assigning it the next sequence number.
     pub fn log(&mut self, entry: &mut WalEntry) -> Result<()> {
-        match entry {
-            WalEntry::Insert { seq, .. }
-            | WalEntry::Update { seq, .. }
-            | WalEntry::Delete { seq, .. }
-            | WalEntry::Checkpoint { seq, .. } => {
-                *seq = self.next_seq;
-            }
-        }
+        entry.set_seq(self.next_seq);
         if let Some(file) = &mut self.file {
-            let json = serde_json::to_string(entry)?;
-            writeln!(file, "{json}")?;
-            file.flush()?;
+            write_line(file, entry)?;
             if self.sync_on_write {
                 file.get_ref().sync_all()?;
             }
@@ -129,9 +112,7 @@ impl Wal {
 
     /// Append a checkpoint entry stamped with timestamp.
     pub fn checkpoint(&mut self, timestamp: u64) -> Result<()> {
-        let mut entry = WalEntry::Checkpoint { timestamp, seq: 0 };
-        self.log(&mut entry)?;
-        Ok(())
+        self.log(&mut WalEntry::checkpoint(timestamp))
     }
 
     // everything in here is saved somewhere else now, so the diary can start with an empty page.
@@ -163,20 +144,34 @@ impl Wal {
 
     /// Writes the version header if the file is empty.
     fn ensure_header(&mut self) -> Result<()> {
-        if self.file.is_none() {
+        let Some(file) = &mut self.file else {
+            return Ok(());
+        };
+        if std::fs::metadata(&self.path)?.len() > 0 {
             return Ok(());
         }
-        let metadata = std::fs::metadata(&self.path)?;
-        if metadata.len() == 0 {
-            if let Some(writer) = &mut self.file {
-                let header = WalHeader {
-                    version: WAL_VERSION,
-                };
-                let json = serde_json::to_string(&header)?;
-                writeln!(writer, "{json}")?;
-                writer.flush()?;
-            }
-        }
-        Ok(())
+        let header = WalHeader {
+            version: WAL_VERSION,
+        };
+        write_line(file, &header)
     }
+}
+
+/// Write a value as one line of json and hand it to the kernel.
+fn write_line<T: serde::Serialize>(file: &mut BufWriter<File>, value: &T) -> Result<()> {
+    let json = serde_json::to_string(value)?;
+    writeln!(file, "{json}")?;
+    file.flush()?;
+    Ok(())
+}
+
+/// Refuse a log written in another format version.
+fn ensure_supported(header: &WalHeader) -> Result<()> {
+    if header.version == WAL_VERSION {
+        return Ok(());
+    }
+    Err(PiramidError::other(format!(
+        "Unsupported WAL version {}, expected {WAL_VERSION}",
+        header.version
+    )))
 }

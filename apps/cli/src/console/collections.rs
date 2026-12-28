@@ -1,13 +1,15 @@
 //! Collections view state and its key map. Drawing is in ui, HTTP is in client.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent};
 
 use super::client::{
-    Client, ClientError, CollectionHealth, CollectionInfo, CollectionMetrics, Snapshot, WalStats,
+    Client, ClientError, CollectionHealth, CollectionInfo, CollectionMetrics, Compacted, Snapshot,
+    WalStats,
 };
+use super::ui::bytes;
 
 /// How many samples the latency sparkline keeps per collection.
 const HISTORY: usize = 240;
@@ -30,7 +32,7 @@ pub struct Row {
 impl Row {
     /// Vectors held, or None for a collection that has not been opened.
     pub fn vectors(&self) -> Option<usize> {
-        self.metrics.as_ref().map(|m| m.vector_count)
+        self.metrics.as_ref().map(|metrics| metrics.vector_count)
     }
 
     /// Vector width, or None when the collection is not open or stores no vector yet.
@@ -45,7 +47,8 @@ impl Row {
 
     /// Whether the server has this collection open.
     pub fn loaded(&self) -> bool {
-        self.health.as_ref().is_some_and(|h| h.loaded) || self.metrics.is_some()
+        let ready = self.health.as_ref().is_some_and(|health| health.loaded);
+        ready || self.metrics.is_some()
     }
 
     /// The problem readiness reported, if any.
@@ -60,18 +63,25 @@ impl Row {
 
 /// An action that changes the server, held until it is confirmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Pending {
+pub enum PendingAction {
     /// Compact the collection, reclaiming space held by deleted records.
     Compact(String),
 }
 
-impl Pending {
+impl PendingAction {
     /// The question to put on the confirmation line.
     pub fn question(&self) -> String {
         match self {
             Self::Compact(name) => {
                 format!("compact {name}? it rewrites the record store  [y/n]")
             }
+        }
+    }
+
+    /// What to call the action while it runs.
+    pub fn description(&self) -> String {
+        match self {
+            Self::Compact(name) => format!("compaction of {name}"),
         }
     }
 }
@@ -84,7 +94,7 @@ pub enum Reply {
     /// Show this line in the status bar notice.
     Notice(String),
     /// Run this confirmed action.
-    Dispatch(Pending),
+    Dispatch(PendingAction),
 }
 
 /// Collections view state.
@@ -104,7 +114,7 @@ pub struct Collections {
     /// Search latency history in microseconds, by collection.
     pub history: HashMap<String, VecDeque<u64>>,
     /// An action waiting on a yes or no key.
-    pub pending: Option<Pending>,
+    pub pending: Option<PendingAction>,
     /// When the last refresh landed, for the elapsed-time indicator.
     pub last_refresh: Option<Instant>,
     /// A refresh is in flight. No second refresh starts while one is.
@@ -144,16 +154,11 @@ impl Collections {
         !self.refreshing
             && self
                 .last_refresh
-                .is_none_or(|at| at.elapsed() >= self.interval)
-    }
-
-    /// Applies a key press, and reports what the console has to show or dispatch for it.
-    pub fn key(&mut self, key: KeyEvent) -> Reply {
-        self.on_key(key)
+                .is_none_or(|refreshed_at| refreshed_at.elapsed() >= self.interval)
     }
 
     /// Applies a refresh result.
-    pub fn snapshot(&mut self, result: Result<Snapshot, ClientError>) {
+    pub fn apply_snapshot(&mut self, result: Result<Snapshot, ClientError>) {
         self.refreshing = false;
         self.last_refresh = Some(Instant::now());
         match result {
@@ -165,60 +170,40 @@ impl Collections {
             // one lost request shouldnt make the screen empty. show the old numbers and the error
             // next to them.
             // The last good snapshot stays on screen when a poll fails.
-            Err(e) => self.error = Some(e),
+            Err(error) => self.error = Some(error),
         }
     }
 
-    // four lists from three requests, and all of them have the name. so go through each and put
-    // it into the row with the same name.
-    /// Folds metrics, WAL stats, the collection list and readiness into one row per collection.
+    /// Shows the rows of a refresh, and adds its latencies to the history.
     fn rebuild_rows(&mut self, snapshot: &Snapshot) {
-        let selected = self.current().map(|r| r.name.clone());
-        let mut rows: HashMap<String, Row> = HashMap::new();
-        for health in &snapshot.ready.collections {
-            rows.entry(health.name.clone()).or_default().health = Some(health.clone());
-        }
         for metrics in &snapshot.metrics.collections {
-            let row = rows.entry(metrics.name.clone()).or_default();
-            if let Some(micros) = metrics.search_latency_ms.map(|ms| (ms * 1000.0) as u64) {
-                let history = self.history.entry(metrics.name.clone()).or_default();
-                if history.len() == HISTORY {
-                    history.pop_front();
-                }
-                history.push_back(micros);
-            }
-            row.metrics = Some(metrics.clone());
-        }
-        // A durability stat or a summary attaches to an existing row and never creates one.
-        for wal in &snapshot.metrics.wal_stats {
-            if let Some(row) = rows.get_mut(&wal.collection) {
-                row.wal = Some(wal.clone());
+            if let Some(latency_ms) = metrics.search_latency_ms {
+                let latency_us = (latency_ms * 1000.0) as u64;
+                self.record_latency(&metrics.name, latency_us);
             }
         }
-        for info in &snapshot.list.collections {
-            if let Some(row) = rows.get_mut(&info.name) {
-                row.info = Some(info.clone());
-            }
-        }
-        let mut rows: Vec<Row> = rows
-            .into_iter()
-            .map(|(name, mut row)| {
-                row.name = name;
-                row
-            })
-            .collect();
-        rows.sort_by(|a, b| a.name.cmp(&b.name));
+
         // by name and not by number. otherwise a new collection pushes everything down, and
         // suddenly you compact the wrong one.
         // The cursor stays on the collection it was on across a refresh.
-        self.selected = selected
-            .and_then(|name| rows.iter().position(|r| r.name == name))
+        let selected_name = self.current().map(|row| row.name.clone());
+        self.rows = join_rows(snapshot);
+        self.selected = selected_name
+            .and_then(|name| self.rows.iter().position(|row| row.name == name))
             .unwrap_or(self.selected)
-            .min(rows.len().saturating_sub(1));
-        self.rows = rows;
+            .min(self.rows.len().saturating_sub(1));
     }
 
-    fn on_key(&mut self, key: KeyEvent) -> Reply {
+    fn record_latency(&mut self, name: &str, latency_us: u64) {
+        let history = self.history.entry(name.to_owned()).or_default();
+        if history.len() == HISTORY {
+            history.pop_front();
+        }
+        history.push_back(latency_us);
+    }
+
+    /// Applies a key press, and reports what the console has to show or dispatch for it.
+    pub fn on_key(&mut self, key: KeyEvent) -> Reply {
         // a question is open -> this key is the answer. only y means yes, everything else is no.
         if let Some(pending) = self.pending.take() {
             return match key.code {
@@ -226,24 +211,25 @@ impl Collections {
                 _ => Reply::Notice("cancelled".into()),
             };
         }
-        let chord = self.pending_key.take() == Some('g');
+        let is_second_g = self.pending_key.take() == Some('g');
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
-            KeyCode::Char('g') if chord => self.selected = 0,
+            KeyCode::Char('g') if is_second_g => self.selected = 0,
             KeyCode::Char('g') => self.pending_key = Some('g'),
             KeyCode::Char('G') => self.selected = self.rows.len().saturating_sub(1),
             KeyCode::Char('R') => self.last_refresh = None,
-            KeyCode::Char('c') => return self.ask(Pending::Compact),
+            KeyCode::Char('c') => return self.ask(PendingAction::Compact),
             _ => {}
         }
         Reply::Nothing
     }
 
-    fn ask(&mut self, make: fn(String) -> Pending) -> Reply {
+    /// Holds an action on the selected collection until it is confirmed.
+    fn ask(&mut self, action: fn(String) -> PendingAction) -> Reply {
         match self.current() {
             Some(row) => {
-                self.pending = Some(make(row.name.clone()));
+                self.pending = Some(action(row.name.clone()));
                 Reply::Nothing
             }
             None => Reply::Notice("no collection selected".into()),
@@ -259,19 +245,43 @@ impl Collections {
     }
 }
 
+// four lists from three requests, and all of them have the name. so go through each and put it
+// into the row with the same name.
+/// Folds metrics, WAL stats, the collection list and readiness into one row per collection.
+fn join_rows(snapshot: &Snapshot) -> Vec<Row> {
+    let mut rows: BTreeMap<&str, Row> = BTreeMap::new();
+    for health in &snapshot.ready.collections {
+        rows.entry(&health.name).or_default().health = Some(health.clone());
+    }
+    for metrics in &snapshot.metrics.collections {
+        rows.entry(&metrics.name).or_default().metrics = Some(metrics.clone());
+    }
+    // A durability stat or a summary attaches to an existing row and never creates one.
+    for wal in &snapshot.metrics.wal_stats {
+        if let Some(row) = rows.get_mut(wal.collection.as_str()) {
+            row.wal = Some(wal.clone());
+        }
+    }
+    for info in &snapshot.list.collections {
+        if let Some(row) = rows.get_mut(info.name.as_str()) {
+            row.info = Some(info.clone());
+        }
+    }
+    // a BTreeMap is always sorted, so the rows come out by name.
+    rows.into_iter()
+        .map(|(name, row)| Row {
+            name: name.to_owned(),
+            ..row
+        })
+        .collect()
+}
+
 /// The line shown when the compaction of the collection name finished.
-pub fn compacted_line(name: &str, compacted: &super::client::Compacted) -> String {
+pub fn compacted_line(name: &str, compacted: &Compacted) -> String {
     format!(
         "compaction of {name}: {} documents, {} -> {}",
         compacted.documents,
-        super::ui::bytes(compacted.bytes_before),
-        super::ui::bytes(compacted.bytes_after),
+        bytes(compacted.bytes_before),
+        bytes(compacted.bytes_after),
     )
-}
-
-/// What to call an action while it runs.
-pub fn verb(pending: &Pending) -> String {
-    match pending {
-        Pending::Compact(name) => format!("compaction of {name}"),
-    }
 }

@@ -18,56 +18,56 @@ fn processes(server_url: &str) -> Vec<Unit> {
             "serve",
             &["serve"],
             "piramid serve, default build: HTTP API, no model backend",
-            Some(server_url),
+            server_url,
         ),
         process(
             "web",
             &["web"],
             "dev server, hot reload; :web-preview for the real build",
-            Some("http://localhost:3000"),
+            "http://localhost:3000",
         ),
     ]
 }
 
 fn tasks() -> Vec<Unit> {
     vec![
-        task_static(&["doctor"], "required tools, .env, hooks"),
-        task_static(&["bootstrap"], "everything a fresh clone needs"),
-        task_static(&["setup"], "fetch every unit's dependencies"),
-        task_static(
+        recipe(&["doctor"], "required tools, .env, hooks"),
+        recipe(&["bootstrap"], "everything a fresh clone needs"),
+        recipe(&["setup"], "fetch every unit's dependencies"),
+        recipe(
             &["check"],
             "the gate: fmt, clippy, tests, layering, website",
         ),
-        task_static(&["check-rust"], "fmt, clippy, tests, dependency direction"),
-        task_static(&["check-website"], "eslint over the website"),
-        task_static(&["fmt"], "format every unit in place"),
-        task_static(
+        recipe(&["check-rust"], "fmt, clippy, tests, dependency direction"),
+        recipe(&["check-website"], "eslint over the website"),
+        recipe(&["fmt"], "format every unit in place"),
+        recipe(
             &["check-features"],
             "compile-check gpu-cuda and all features",
         ),
-        task_static(&["doc"], "rustdoc, warnings are errors"),
-        task_static(&["bench"], "criterion, results in target/criterion"),
-        task_static(
+        recipe(&["doc"], "rustdoc, warnings are errors"),
+        recipe(&["bench"], "criterion, results in target/criterion"),
+        recipe(
             &["bench-rag"],
             "end-to-end RAG benchmark; PIRAMID_BENCH_MODEL, _DATASET, _EMBEDDING",
         ),
-        task_static(
+        recipe(
             &["test-model"],
             "generation on the checkpoint in PIRAMID_TEST_MODEL",
         ),
-        task_static(
+        recipe(
             &["test-model-gpu"],
             "test-model with gpu-cuda, on the local CUDA device",
         ),
-        task_static(&["test-gpu"], "device tests on the local CUDA device"),
-        task_static(&["audit"], "advisories, bans, licences, sources"),
-        named(
+        recipe(&["test-gpu"], "device tests on the local CUDA device"),
+        recipe(&["audit"], "advisories, bans, licences, sources"),
+        named_recipe(
             "support-bundle",
             &["piramid", "support-bundle"],
             "diagnostics for a serve bug report",
         ),
-        task_static(&["web-build"], "production build of the website"),
-        task_static(&["web-shots"], "screenshots into target/screenshots"),
+        recipe(&["web-build"], "production build of the website"),
+        recipe(&["web-shots"], "screenshots into target/screenshots"),
     ]
 }
 
@@ -82,25 +82,29 @@ pub fn task(args: &[String], hint: &str) -> Unit {
     }
 }
 
-fn task_static(args: &[&str], hint: &str) -> Unit {
-    let args: Vec<String> = args.iter().map(|arg| (*arg).into()).collect();
-    task(&args, hint)
+/// A task of the catalog, named after its command line.
+fn recipe(args: &[&str], hint: &str) -> Unit {
+    task(&to_strings(args), hint)
 }
 
-/// A task whose name is not its command line.
-fn named(id: &str, args: &[&str], hint: &str) -> Unit {
+/// A task of the catalog whose name is not its command line.
+fn named_recipe(id: &str, args: &[&str], hint: &str) -> Unit {
     Unit {
         id: id.into(),
-        ..task_static(args, hint)
+        ..recipe(args, hint)
     }
 }
 
-fn process(id: &str, args: &[&str], hint: &str, url: Option<&str>) -> Unit {
+fn process(id: &str, args: &[&str], hint: &str, url: &str) -> Unit {
     Unit {
         id: id.into(),
         group: Group::Apps,
-        args: args.iter().map(|arg| (*arg).into()).collect(),
+        args: to_strings(args),
         hint: hint.into(),
-        url: url.map(Into::into),
+        url: Some(url.into()),
     }
+}
+
+fn to_strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
 }

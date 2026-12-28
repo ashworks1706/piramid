@@ -1,5 +1,6 @@
 //! Counters the engine keeps about itself: latency, locks, embeddings and generation.
 
+mod counter;
 pub mod embed;
 pub mod inference;
 pub mod latency;

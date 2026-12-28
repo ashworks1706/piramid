@@ -64,7 +64,7 @@ pub fn filter_for(logging: LoggingConfig) -> crate::error::Result<EnvFilter> {
 
 /// Build the filter string: a base level, then one off directive per subsystem switched off.
 pub fn directives(base: &str, logging: LoggingConfig) -> String {
-    let mut out = vec![base.to_string()];
+    let mut directives = vec![base.to_string()];
     for (enabled, target) in [
         (logging.config, "piramid::config"),
         (logging.search, "piramid::search"),
@@ -73,10 +73,10 @@ pub fn directives(base: &str, logging: LoggingConfig) -> String {
         (logging.http, "piramid::http"),
     ] {
         if !enabled {
-            out.push(format!("{target}=off"));
+            directives.push(format!("{target}=off"));
         }
     }
-    out.join(",")
+    directives.join(",")
 }
 
 /// Level name for the tracing filter syntax.
@@ -102,25 +102,23 @@ fn init(
         FmtSpan::NONE
     };
 
-    let console = if json {
-        tracing_subscriber::fmt::layer()
-            .json()
-            .with_target(true)
-            .with_span_events(span_events)
-            .boxed()
+    let console_layer = tracing_subscriber::fmt::layer()
+        .with_target(true)
+        .with_span_events(span_events);
+    let console_layer = if json {
+        console_layer.json().boxed()
     } else {
-        tracing_subscriber::fmt::layer()
-            .with_target(true)
-            .with_span_events(span_events)
-            .boxed()
+        console_layer.boxed()
     };
 
-    let registry = tracing_subscriber::registry().with(filter).with(console);
+    let registry = tracing_subscriber::registry()
+        .with(filter)
+        .with(console_layer);
 
     #[cfg(feature = "otel")]
     let otel_provider = match config.otlp.as_ref() {
         Some(otlp) => {
-            let (layer, provider) = build_otel(otlp).map_err(|error| {
+            let (layer, provider) = build_otlp_layer(otlp).map_err(|error| {
                 crate::error::PiramidError::other(format!(
                     "OTLP exporter for {} failed to start: {error}",
                     otlp.endpoint
@@ -141,7 +139,7 @@ fn init(
 
     tracing::info!(
         target: "piramid::observability",
-        otlp = config.otlp.as_ref().map_or("off", |c| c.endpoint.as_str()),
+        otlp = config.otlp.as_ref().map_or("off", |otlp| otlp.endpoint.as_str()),
         span_events = config.span_events,
         json_logs = json,
         "observability_ready"
@@ -156,8 +154,8 @@ fn init(
 /// Builds the OTLP span-export layer and the provider that owns its background batcher.
 #[cfg(feature = "otel")]
 #[allow(clippy::type_complexity)]
-fn build_otel<S>(
-    cfg: &OtlpConfig,
+fn build_otlp_layer<S>(
+    config: &OtlpConfig,
 ) -> Result<
     (
         tracing_opentelemetry::OpenTelemetryLayer<S, opentelemetry_sdk::trace::Tracer>,
@@ -175,14 +173,14 @@ where
 
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
-        .with_endpoint(cfg.endpoint.clone())
+        .with_endpoint(config.endpoint.clone())
         .build()?;
 
     let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_batch_exporter(exporter)
         .with_resource(
             Resource::builder()
-                .with_attributes([KeyValue::new("service.name", cfg.service_name.clone())])
+                .with_attributes([KeyValue::new("service.name", config.service_name.clone())])
                 .build(),
         )
         .build();

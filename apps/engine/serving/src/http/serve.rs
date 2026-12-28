@@ -12,9 +12,11 @@ use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::Router;
 use piramid_core::config::{AuthConfig, API_KEY_ENV};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use tokio::task::JoinError;
 
 use super::rate_limit::RateLimit;
 use super::routes::create_router;
@@ -47,20 +49,20 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
     /// The checkpoint task did not run to completion.
     #[error("checkpoint at shutdown did not complete: {0}")]
-    CheckpointTask(#[source] tokio::task::JoinError),
+    CheckpointTask(#[source] JoinError),
     /// One or more collections failed to checkpoint at shutdown.
     #[error("checkpoint at shutdown failed for collections: {}", .0.join(", "))]
     Checkpoint(Vec<String>),
     /// The inference shutdown task did not run to completion.
     #[error("inference shutdown task: {0}")]
-    InferenceShutdownTask(#[source] tokio::task::JoinError),
+    InferenceShutdownTask(#[source] JoinError),
 }
 
 // the classic mistake: a database open to the whole internet without a password, because somebody
 // changed 127.0.0.1 to 0.0.0.0 to "make it work". so we dont start, and the message says exactly
 // what to do.
 /// Refuses a non-loopback listener when no key is set and the operator has not opted out.
-pub fn check_exposure(address: SocketAddr, auth: &AuthConfig) -> Result<(), ServeError> {
+pub fn ensure_not_exposed(address: SocketAddr, auth: &AuthConfig) -> Result<(), ServeError> {
     if address.ip().is_loopback() || auth.api_key.is_some() || auth.allow_unauthenticated {
         return Ok(());
     }
@@ -81,7 +83,7 @@ where
 {
     let http = state.http_config().clone();
     let address = listener.local_addr()?;
-    check_exposure(address, &http.auth)?;
+    ensure_not_exposed(address, &http.auth)?;
 
     let rate_limit = http
         .rate_limit
@@ -92,7 +94,7 @@ where
     let sweeper = rate_limit
         .clone()
         .map(|limit| tokio::spawn(limit.sweep(RATE_LIMIT_SWEEP)));
-    let app = create_router(state.clone(), rate_limit.as_ref());
+    let router = create_router(state.clone(), rate_limit.as_ref());
 
     tracing::info!(
         target: "piramid::http",
@@ -101,75 +103,80 @@ where
         rate_limited = rate_limit.is_some(),
         "server_listening"
     );
-
-    let (signalled, signal_received) = oneshot::channel::<()>();
-    let signal = async move {
-        shutdown.await;
-        let _ = signalled.send(());
-    };
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(signal)
-    .into_future();
-    tokio::pin!(server);
-
-    let served = tokio::select! {
-        // if both are ready at the same time, look at the shutdown signal first.
-        biased;
-        _ = signal_received => {
-            tracing::info!(
-                target: "piramid::shutdown",
-                drain_timeout_secs = http.drain_timeout_secs,
-                "shutdown_draining"
-            );
-            let drain = Duration::from_secs(http.drain_timeout_secs);
-            match tokio::time::timeout(drain, &mut server).await {
-                Ok(result) => result,
-                Err(_) => {
-                    tracing::warn!(
-                        target: "piramid::shutdown",
-                        drain_timeout_secs = http.drain_timeout_secs,
-                        "shutdown_drain_timeout_elapsed"
-                    );
-                    Ok(())
-                }
-            }
-        }
-        result = &mut server => result,
-    };
+    let served = serve_until_drained(listener, router, shutdown, http.drain_timeout_secs).await;
 
     if let Some(sweeper) = sweeper {
         sweeper.abort();
     }
     state.initiate_shutdown();
-    let inference_shutdown = match state.inference.clone() {
-        Some(manager) => tokio::task::spawn_blocking(move || manager.shutdown()).await,
-        None => Ok(()),
+    let inference_shutdown = stop_inference(&state).await;
+    let checkpointed = checkpoint(state).await;
+    shutdown_outcome(served, checkpointed, inference_shutdown)
+}
+
+/// Answers requests until shutdown, then waits for the running ones, at most the drain timeout.
+async fn serve_until_drained<F>(
+    listener: TcpListener,
+    router: Router,
+    shutdown: F,
+    drain_timeout_secs: u64,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    // axum gets the shutdown signal, but it doesnt tell us that it came. and we have to know,
+    // because thats when the clock for the drain timeout starts. so we pass it on to ourselves.
+    let (shutdown_sender, shutdown_started) = oneshot::channel::<()>();
+    let signal = async move {
+        shutdown.await;
+        let _ = shutdown_sender.send(());
     };
-    if let Err(error) = &inference_shutdown {
+    let server = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(signal)
+    .into_future();
+    tokio::pin!(server);
+
+    tokio::select! {
+        // if both are ready at the same time, look at the shutdown signal first.
+        biased;
+        _ = shutdown_started => {}
+        result = &mut server => return result,
+    }
+
+    tracing::info!(
+        target: "piramid::shutdown",
+        drain_timeout_secs = drain_timeout_secs,
+        "shutdown_draining"
+    );
+    let drain_timeout = Duration::from_secs(drain_timeout_secs);
+    let Ok(result) = tokio::time::timeout(drain_timeout, &mut server).await else {
+        tracing::warn!(
+            target: "piramid::shutdown",
+            drain_timeout_secs = drain_timeout_secs,
+            "shutdown_drain_timeout_elapsed"
+        );
+        return Ok(());
+    };
+    result
+}
+
+/// Stops the loaded model, if there is one, logging a shutdown that did not finish.
+async fn stop_inference(state: &SharedState) -> Result<(), JoinError> {
+    let Some(manager) = state.inference.clone() else {
+        return Ok(());
+    };
+    let stopped = tokio::task::spawn_blocking(move || manager.shutdown()).await;
+    if let Err(error) = &stopped {
         tracing::error!(
             target: "piramid::shutdown",
             %error,
             "inference_shutdown_task_failed"
         );
     }
-    let checkpointed = checkpoint(state).await;
-    shutdown_outcome(served, checkpointed, inference_shutdown)
-}
-
-// all three were tried before we come here. we can only report one, so the order is by how bad it
-// is.
-/// The first failure of serving, checkpointing and inference shutdown, in that order.
-pub fn shutdown_outcome(
-    served: std::io::Result<()>,
-    checkpointed: Result<(), ServeError>,
-    inference_shutdown: Result<(), tokio::task::JoinError>,
-) -> Result<(), ServeError> {
-    served?;
-    checkpointed?;
-    inference_shutdown.map_err(ServeError::InferenceShutdownTask)
+    stopped
 }
 
 /// Checkpoints and flushes every open collection, logging each failure.
@@ -192,4 +199,17 @@ async fn checkpoint(state: SharedState) -> Result<(), ServeError> {
     Err(ServeError::Checkpoint(
         failures.into_iter().map(|(name, _)| name).collect(),
     ))
+}
+
+// all three were tried before we come here. we can only report one, so the order is by how bad it
+// is.
+/// The first failure of serving, checkpointing and inference shutdown, in that order.
+pub fn shutdown_outcome(
+    served: std::io::Result<()>,
+    checkpointed: Result<(), ServeError>,
+    inference_shutdown: Result<(), JoinError>,
+) -> Result<(), ServeError> {
+    served?;
+    checkpointed?;
+    inference_shutdown.map_err(ServeError::InferenceShutdownTask)
 }

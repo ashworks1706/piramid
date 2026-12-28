@@ -1,6 +1,6 @@
 //! Takes host readings from the operating system.
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::host::reading::{GpuReading, HostReading};
 
@@ -43,34 +43,30 @@ impl HostSampler {
         let measured = primed && cpus > 0;
         let cpu_percent = measured.then(|| self.system.global_cpu_usage());
 
-        let (process_cpu_percent, process_resident_bytes) = match self.pid {
-            Some(pid) => {
-                self.system.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&[pid]),
-                    true,
-                    ProcessRefreshKind::nothing()
-                        .with_cpu()
-                        .with_memory()
-                        .without_tasks(),
-                );
-                match self.system.process(pid) {
-                    Some(process) => (
-                        measured.then(|| share_of_host(process.cpu_usage(), cpus)),
-                        Some(process.memory()),
-                    ),
-                    None => (None, None),
-                }
-            }
-            None => (None, None),
-        };
-
+        let process = self.refresh_own_process();
         HostReading {
             cpu_percent,
             memory_used_bytes,
             memory_total_bytes,
-            process_cpu_percent,
-            process_resident_bytes,
+            process_cpu_percent: process
+                .filter(|_| measured)
+                .map(|process| share_of_host(process.cpu_usage(), cpus)),
+            process_resident_bytes: process.map(Process::memory),
         }
+    }
+
+    /// Refresh this process's own entry and return it, or None when the system cannot name it.
+    fn refresh_own_process(&mut self) -> Option<&Process> {
+        let pid = self.pid?;
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .without_tasks(),
+        );
+        self.system.process(pid)
     }
 }
 

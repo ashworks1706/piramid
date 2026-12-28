@@ -38,29 +38,36 @@ pub struct DistanceLaunch<'a> {
 }
 
 impl DistanceLaunch<'_> {
-    fn check(&self) -> GpuResult<(u32, u32)> {
-        let mismatch = |what: &str, expected: usize, got: usize| {
-            Err(GpuError::Launch(format!(
-                "{what} holds {got} elements, expected {expected}"
-            )))
-        };
+    /// Check that every buffer has the length dim and rows promise.
+    fn validate(&self) -> GpuResult<()> {
         if self.dim == 0 {
             return Err(GpuError::Launch("dim is zero".to_string()));
         }
-        if self.query.len() != self.dim {
-            return mismatch("query", self.dim, self.query.len());
-        }
-        let slab = self.rows.saturating_mul(self.dim);
-        if self.candidates.len() != slab {
-            return mismatch("candidates", slab, self.candidates.len());
-        }
-        if self.out.len() != self.rows {
-            return mismatch("out", self.rows, self.out.len());
-        }
-        let dim = u32::try_from(self.dim).map_err(|e| GpuError::Launch(e.to_string()))?;
-        let rows = u32::try_from(self.rows).map_err(|e| GpuError::Launch(e.to_string()))?;
-        Ok((dim, rows))
+        validate_len("query", self.query.len(), self.dim)?;
+        validate_len(
+            "candidates",
+            self.candidates.len(),
+            self.rows.saturating_mul(self.dim),
+        )?;
+        validate_len("out", self.out.len(), self.rows)
     }
+}
+
+fn validate_len(name: &str, len: usize, expected: usize) -> GpuResult<()> {
+    if len == expected {
+        Ok(())
+    } else {
+        Err(GpuError::Launch(format!(
+            "{name} holds {len} elements, expected {expected}"
+        )))
+    }
+}
+
+/// A count as a kernel argument. The kernels count in 32 bits, so a bigger one is refused.
+fn count_arg(count: usize) -> GpuResult<KernelArg> {
+    u32::try_from(count)
+        .map(KernelArg::U32)
+        .map_err(|error| GpuError::Launch(error.to_string()))
 }
 
 /// The k best rows of a scored batch, highest score first, held on the device.
@@ -103,7 +110,7 @@ impl DistanceModule {
         query_norm_squared: f32,
         stream: &Stream,
     ) -> GpuResult<()> {
-        let (dim, rows) = launch.check()?;
+        launch.validate()?;
         self.module.launch(
             "cosine_rows",
             LaunchConfig::for_elements(launch.rows, self.block_size)?,
@@ -112,8 +119,8 @@ impl DistanceModule {
                 KernelArg::buffer(launch.query),
                 KernelArg::buffer(launch.candidates),
                 KernelArg::buffer(launch.out),
-                KernelArg::U32(dim),
-                KernelArg::U32(rows),
+                count_arg(launch.dim)?,
+                count_arg(launch.rows)?,
                 KernelArg::F32(query_norm_squared),
             ],
         )
@@ -121,12 +128,12 @@ impl DistanceModule {
 
     /// Queue the batched inner-product kernel.
     pub fn dot_batch(&self, launch: DistanceLaunch<'_>, stream: &Stream) -> GpuResult<()> {
-        self.plain("dot_rows", launch, stream)
+        self.launch_rows("dot_rows", launch, stream)
     }
 
     /// Queue the batched L2 distance kernel.
     pub fn euclidean_batch(&self, launch: DistanceLaunch<'_>, stream: &Stream) -> GpuResult<()> {
-        self.plain("euclidean_rows", launch, stream)
+        self.launch_rows("euclidean_rows", launch, stream)
     }
 
     /// Queue the batched squared L2 distance kernel.
@@ -135,16 +142,17 @@ impl DistanceModule {
         launch: DistanceLaunch<'_>,
         stream: &Stream,
     ) -> GpuResult<()> {
-        self.plain("euclidean_squared_rows", launch, stream)
+        self.launch_rows("euclidean_squared_rows", launch, stream)
     }
 
-    fn plain(
+    /// Queue a kernel that needs nothing besides the buffers and their shape.
+    fn launch_rows(
         &self,
         function: &'static str,
         launch: DistanceLaunch<'_>,
         stream: &Stream,
     ) -> GpuResult<()> {
-        let (dim, rows) = launch.check()?;
+        launch.validate()?;
         self.module.launch(
             function,
             LaunchConfig::for_elements(launch.rows, self.block_size)?,
@@ -153,8 +161,8 @@ impl DistanceModule {
                 KernelArg::buffer(launch.query),
                 KernelArg::buffer(launch.candidates),
                 KernelArg::buffer(launch.out),
-                KernelArg::U32(dim),
-                KernelArg::U32(rows),
+                count_arg(launch.dim)?,
+                count_arg(launch.rows)?,
             ],
         )
     }
@@ -184,31 +192,30 @@ impl DistanceModule {
         // players and the loop below never ends.
         let chunk = SELECT_CHUNK.max(k * 4);
         let mut pass = self.select_pass(scores, None, rows, chunk, k, stream)?;
-        let mut n = pass.scores.len();
-        while n > k {
-            pass = self.select_pass(&pass.scores, Some(&pass.indices), n, chunk, k, stream)?;
-            n = pass.scores.len();
+        while pass.scores.len() > k {
+            let winners = pass.scores.len();
+            pass =
+                self.select_pass(&pass.scores, Some(&pass.indices), winners, chunk, k, stream)?;
         }
         Ok(pass)
     }
 
+    /// Keep the k best of every chunk of the first count scores.
     fn select_pass(
         &self,
         scores: &DeviceBuffer<f32>,
         indices: Option<&DeviceBuffer<u32>>,
-        n: usize,
+        count: usize,
         chunk: usize,
         k: usize,
         stream: &Stream,
     ) -> GpuResult<DeviceTopK> {
         let device = self.module.device();
-        let chunks = n.div_ceil(chunk);
+        let chunks = count.div_ceil(chunk);
         let out = DeviceTopK {
             scores: DeviceBuffer::alloc(device, chunks * k)?,
             indices: DeviceBuffer::alloc(device, chunks * k)?,
         };
-        let to_u32 =
-            |value: usize| u32::try_from(value).map_err(|e| GpuError::Launch(e.to_string()));
         self.module.launch(
             "select_top_k",
             LaunchConfig::for_elements(chunks, self.block_size)?,
@@ -217,9 +224,9 @@ impl DistanceModule {
                 KernelArg::buffer(scores),
                 KernelArg::Pointer(indices.map_or(0, |buffer| buffer.handle().ptr)),
                 KernelArg::U32(u32::from(indices.is_some())),
-                KernelArg::U32(to_u32(n)?),
-                KernelArg::U32(to_u32(chunk)?),
-                KernelArg::U32(to_u32(k)?),
+                count_arg(count)?,
+                count_arg(chunk)?,
+                count_arg(k)?,
                 KernelArg::buffer(&out.scores),
                 KernelArg::buffer(&out.indices),
             ],

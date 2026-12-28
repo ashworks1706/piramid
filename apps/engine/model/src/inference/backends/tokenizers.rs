@@ -23,7 +23,7 @@ impl JsonTokenizer {
         }
         let file = path.join("tokenizer.json");
         let inner = tokenizers::Tokenizer::from_file(&file)
-            .map_err(|e| InferenceError::Load(format!("{}: {e}", file.display())))?;
+            .map_err(|error| InferenceError::Load(format!("{}: {error}", file.display())))?;
         Ok(Self { inner })
     }
 }
@@ -33,20 +33,20 @@ impl Tokenizer for JsonTokenizer {
         self.inner
             .encode(text, false)
             .map(|encoding| encoding.get_ids().to_vec())
-            .map_err(|e| InferenceError::Runtime(format!("tokenize: {e}")))
+            .map_err(|error| InferenceError::Runtime(format!("tokenize: {error}")))
     }
 
     fn encode_with_template(&self, text: &str) -> Result<Vec<u32>, InferenceError> {
         self.inner
             .encode(text, true)
             .map(|encoding| encoding.get_ids().to_vec())
-            .map_err(|e| InferenceError::Runtime(format!("tokenize: {e}")))
+            .map_err(|error| InferenceError::Runtime(format!("tokenize: {error}")))
     }
 
     fn decode(&self, tokens: &[u32], skip_special: bool) -> Result<String, InferenceError> {
         self.inner
             .decode(tokens, skip_special)
-            .map_err(|e| InferenceError::Runtime(format!("detokenize: {e}")))
+            .map_err(|error| InferenceError::Runtime(format!("detokenize: {error}")))
     }
 
     fn token_id(&self, token: &str) -> Option<u32> {

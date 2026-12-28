@@ -1,9 +1,8 @@
 //! The Embedder contract and what a provider returns.
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-
 use piramid_core::error::embedding::EmbeddingError;
+use serde::{Deserialize, Serialize};
 
 /// What a provider call returns.
 pub type EmbeddingResult<T> = Result<T, EmbeddingError>;

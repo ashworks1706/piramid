@@ -6,7 +6,7 @@
 )]
 
 use piramid_core::error::InferenceError;
-use piramid_model::inference::manager::eos_set;
+use piramid_model::inference::startup::eos_set;
 use piramid_model::inference::tokenizer::Tokenizer;
 
 struct Vocabulary;

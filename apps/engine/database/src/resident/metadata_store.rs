@@ -14,7 +14,7 @@ pub struct MetadataStore {
     /// Sum of the approximate bytes of every entry.
     // counted while we add and remove, so asking "how much memory?" doesnt have to walk over
     // everything.
-    usage_bytes: usize,
+    memory_usage_bytes: usize,
 }
 
 impl MetadataStore {
@@ -30,35 +30,35 @@ impl MetadataStore {
 
     /// Insert or replace the metadata for id.
     pub fn put(&mut self, id: Uuid, metadata: Metadata) {
-        self.usage_bytes += entry_usage_bytes(&metadata);
+        self.memory_usage_bytes += entry_bytes(&metadata);
         if let Some(replaced) = self.entries.insert(id, metadata) {
-            self.usage_bytes -= entry_usage_bytes(&replaced);
+            self.memory_usage_bytes -= entry_bytes(&replaced);
         }
     }
 
     /// Drop the entry for id.
     pub fn remove(&mut self, id: &Uuid) {
         if let Some(removed) = self.entries.remove(id) {
-            self.usage_bytes -= entry_usage_bytes(&removed);
+            self.memory_usage_bytes -= entry_bytes(&removed);
         }
     }
 
     /// Approximate resident bytes, kept as entries are put and removed.
-    pub fn usage_bytes(&self) -> usize {
-        self.usage_bytes
+    pub fn memory_usage_bytes(&self) -> usize {
+        self.memory_usage_bytes
     }
 }
 
 /// Approximate resident bytes of one entry: its id, keys and values.
-fn entry_usage_bytes(metadata: &Metadata) -> usize {
+fn entry_bytes(metadata: &Metadata) -> usize {
     std::mem::size_of::<Uuid>()
         + metadata
             .iter()
-            .map(|(key, value)| key.capacity() + value_usage_bytes(value))
+            .map(|(key, value)| key.capacity() + value_bytes(value))
             .sum::<usize>()
 }
 
-fn value_usage_bytes(value: &MetadataValue) -> usize {
+fn value_bytes(value: &MetadataValue) -> usize {
     match value {
         MetadataValue::String(value) => value.capacity(),
         MetadataValue::Integer(_)
@@ -67,7 +67,7 @@ fn value_usage_bytes(value: &MetadataValue) -> usize {
         | MetadataValue::Null => std::mem::size_of_val(value),
         MetadataValue::Array(values) => {
             values.capacity() * std::mem::size_of::<MetadataValue>()
-                + values.iter().map(value_usage_bytes).sum::<usize>()
+                + values.iter().map(value_bytes).sum::<usize>()
         }
     }
 }

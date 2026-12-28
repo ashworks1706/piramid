@@ -47,7 +47,9 @@ impl MachineReadings {
         std::thread::Builder::new()
             .name("piramid-machine".into())
             .spawn(move || sample_until_dropped(&slot, interval))
-            .map_err(|e| ServerError::Internal(format!("start the machine sampler: {e}")))?;
+            .map_err(|error| {
+                ServerError::Internal(format!("start the machine sampler: {error}"))
+            })?;
         Ok(Self { latest })
     }
 

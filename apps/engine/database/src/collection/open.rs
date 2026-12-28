@@ -1,27 +1,35 @@
 //! Opening a collection: settle an interrupted compaction, load sidecars, replay the WAL.
 
+use std::collections::HashMap;
+use std::path::Path;
+
+use piramid_core::config::CollectionConfig;
+use piramid_core::error::{Result, StorageError};
+use piramid_core::Document;
+use uuid::Uuid;
+
+use super::checkpoint::{checkpoint, CheckpointManager};
+use super::{compact, Collection};
+use crate::document::{delete_unlogged, insert_unlogged};
+use crate::resident::ResidentManager;
+use crate::storage::manifest::CollectionMetadata;
+use crate::storage::record_store::RecordStore;
+use crate::storage::sidecars::EntryPointer;
+use crate::storage::wal::{Wal, WalEntry};
+use crate::storage::SidecarManager;
+
 /// Settings a collection is opened with.
 #[derive(Clone, Default)]
 pub struct CollectionOpenOptions {
     /// Configuration the collection runs with.
-    pub config: piramid_core::config::CollectionConfig,
+    pub config: CollectionConfig,
 }
 
-impl From<piramid_core::config::CollectionConfig> for CollectionOpenOptions {
-    fn from(config: piramid_core::config::CollectionConfig) -> Self {
+impl From<CollectionConfig> for CollectionOpenOptions {
+    fn from(config: CollectionConfig) -> Self {
         Self { config }
     }
 }
-
-use super::checkpoint::CheckpointManager;
-use super::Collection;
-use crate::resident::ResidentManager;
-use crate::storage::manifest::CollectionMetadata;
-use crate::storage::record_store::RecordStore;
-use crate::storage::wal::{Wal, WalEntry};
-use crate::storage::SidecarManager;
-use piramid_core::error::{Result, StorageError};
-use piramid_core::Document;
 
 // opening is also the repair. we never know how it ended last time, so always the same order:
 // 1. half finished compaction? finish it or throw it away
@@ -32,71 +40,27 @@ use piramid_core::Document;
 /// Opens the collection at path, finishing an interrupted compaction and replaying the WAL.
 pub fn open(path: &str, options: CollectionOpenOptions) -> Result<Collection> {
     let config = options.config;
-
-    // A path with no usable file stem is an error.
-    let collection_name = std::path::Path::new(path)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| {
-            StorageError::InvalidPath(format!(
-                "collection path '{path}' has no usable file stem to name the collection"
-            ))
-        })?
-        .to_string();
-
+    let name = name_from_path(path)?;
     let sidecars = SidecarManager::at(path);
+
     let stored_manifest = sidecars.load_manifest()?;
-    super::compact::recover(path)?;
+    compact::recover(path)?;
     let offsets = sidecars.load_offsets()?;
 
-    // documents but no manifest = something is really wrong. we could guess the metric, but a
-    // wrong guess gives wrong results forever. so stop here.
-    let created = stored_manifest.is_none();
+    let is_new = stored_manifest.is_none();
     let manifest = match stored_manifest {
         Some(mut manifest) => {
             manifest.update_vector_count(offsets.len())?;
             manifest
         }
-        None if offsets.is_empty() => {
-            CollectionMetadata::new(collection_name.clone(), config.search.metric)?
-        }
-        None => {
-            return Err(StorageError::CorruptedData(format!(
-                "collection '{collection_name}' has {} documents but no manifest",
-                offsets.len()
-            ))
-            .into())
-        }
+        None => new_manifest(name, &config, &offsets)?,
     };
-
     let record_store = RecordStore::open(path, &config, &offsets)?;
-    if created {
+    if is_new {
         sidecars.save_manifest(&manifest)?;
     }
 
-    let min_seq = if config.wal.enabled {
-        sidecars.load_wal_meta()?
-    } else {
-        0
-    };
-    let next_seq = min_seq + 1;
-
-    let wal_path = sidecars.wal_path();
-
-    let wal = if config.wal.enabled {
-        Wal::new(wal_path.into(), next_seq, config.wal.sync_on_write)?
-    } else {
-        Wal::disabled(wal_path.into(), next_seq)
-    };
-
-    let checkpoint = CheckpointManager::new(wal)?;
-
-    let wal_entries = if config.wal.enabled {
-        checkpoint.wal.replay(min_seq)?
-    } else {
-        Vec::new()
-    };
-
+    let (wal, unsaved_entries) = open_wal(&sidecars, &config)?;
     let mut collection = Collection {
         record_store,
         offsets,
@@ -104,21 +68,66 @@ pub fn open(path: &str, options: CollectionOpenOptions) -> Result<Collection> {
         config,
         manifest,
         path: path.to_string(),
-        checkpoint,
+        checkpoint: CheckpointManager::new(wal)?,
         unfinished_compaction: None,
     };
-
     collection.load_resident()?;
 
     // The WAL is cleared only once the checkpoint has made the replayed state durable.
-    if !wal_entries.is_empty() {
-        replay_wal(&mut collection, wal_entries)?;
-        super::checkpoint::checkpoint(&mut collection)?;
+    if !unsaved_entries.is_empty() {
+        replay(&mut collection, unsaved_entries)?;
+        checkpoint(&mut collection)?;
     }
     Ok(collection)
 }
 
-fn replay_wal(collection: &mut Collection, entries: Vec<WalEntry>) -> Result<()> {
+/// The collection name: the file stem of its path. A path without one is an error.
+fn name_from_path(path: &str) -> Result<String> {
+    let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str());
+    match stem {
+        Some(name) => Ok(name.to_string()),
+        None => Err(StorageError::InvalidPath(format!(
+            "collection path '{path}' has no usable file stem to name the collection"
+        ))
+        .into()),
+    }
+}
+
+// documents but no manifest = something is really wrong. we could guess the metric, but a wrong
+// guess gives wrong results forever. so stop here.
+/// The manifest of a collection that has none yet. Stored documents without one are an error.
+fn new_manifest(
+    name: String,
+    config: &CollectionConfig,
+    offsets: &HashMap<Uuid, EntryPointer>,
+) -> Result<CollectionMetadata> {
+    if !offsets.is_empty() {
+        return Err(StorageError::CorruptedData(format!(
+            "collection '{name}' has {} documents but no manifest",
+            offsets.len()
+        ))
+        .into());
+    }
+    CollectionMetadata::new(name, config.search.metric)
+}
+
+/// The log, ready for the next write, and its entries that no checkpoint has saved yet.
+fn open_wal(
+    sidecars: &SidecarManager<'_>,
+    config: &CollectionConfig,
+) -> Result<(Wal, Vec<WalEntry>)> {
+    let path = sidecars.wal_path().into();
+    if !config.wal.enabled {
+        return Ok((Wal::disabled(path, 1), Vec::new()));
+    }
+    let saved_seq = sidecars.load_wal_meta()?;
+    let wal = Wal::new(path, saved_seq + 1, config.wal.sync_on_write)?;
+    let unsaved_entries = wal.replay(saved_seq)?;
+    Ok((wal, unsaved_entries))
+}
+
+/// Do every logged operation again, in order, without logging it a second time.
+fn replay(collection: &mut Collection, entries: Vec<WalEntry>) -> Result<()> {
     for entry in entries {
         match entry {
             WalEntry::Insert {
@@ -134,7 +143,7 @@ fn replay_wal(collection: &mut Collection, entries: Vec<WalEntry>) -> Result<()>
                     text,
                     metadata,
                 };
-                crate::document::insert_internal(collection, document)?;
+                insert_unlogged(collection, document)?;
             }
             // An update replays as a delete followed by an insert.
             WalEntry::Update {
@@ -144,18 +153,16 @@ fn replay_wal(collection: &mut Collection, entries: Vec<WalEntry>) -> Result<()>
                 metadata,
                 ..
             } => {
-                crate::document::delete_internal(collection, &id)?;
                 let document = Document {
                     id,
                     vector,
                     text,
                     metadata,
                 };
-                crate::document::insert_internal(collection, document)?;
+                delete_unlogged(collection, &id)?;
+                insert_unlogged(collection, document)?;
             }
-            WalEntry::Delete { id, .. } => {
-                crate::document::delete_internal(collection, &id)?;
-            }
+            WalEntry::Delete { id, .. } => delete_unlogged(collection, &id)?,
             WalEntry::Checkpoint { .. } => {}
         }
     }

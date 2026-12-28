@@ -15,7 +15,7 @@ use piramid_model::inference::tokenizer::ChatMessage;
 use piramid_serving::http::serve::{serve, ServeError};
 use piramid_serving::services::api::{ChatCompletionRequest, PassageDto, RetrievalDto};
 use piramid_serving::services::generation::{
-    apply_overrides, chat_retrieval_query, insert_passages, refuse_unsupported, Overrides,
+    apply_overrides, chat_retrieval_query, ensure_supported, insert_passages, Overrides,
 };
 use piramid_serving::state::AppState;
 use tokio::net::TcpListener;
@@ -179,8 +179,8 @@ fn chat_request(body: serde_json::Value) -> ChatCompletionRequest {
 
 #[test]
 fn a_chat_request_naming_a_user_is_refused() {
-    assert!(refuse_unsupported(&chat_request(serde_json::json!({}))).is_ok());
-    let error = refuse_unsupported(&chat_request(serde_json::json!({"user": "u1"})))
+    assert!(ensure_supported(&chat_request(serde_json::json!({}))).is_ok());
+    let error = ensure_supported(&chat_request(serde_json::json!({"user": "u1"})))
         .unwrap_err()
         .to_string();
     assert!(error.contains("user is not supported"), "{error}");
@@ -231,13 +231,13 @@ fn overrides_replace_only_what_they_name() {
 }
 
 mod with_model {
-    use super::*;
-
     use async_trait::async_trait;
     use piramid_core::config::HardwareConfig;
     use piramid_model::embeddings::{Embedder, EmbeddingResponse, EmbeddingResult};
     use piramid_model::fusion::NoopRetrievalHook;
     use piramid_model::inference::InferenceManager;
+
+    use super::*;
 
     /// Letter-trigram counts hashed into 256 dimensions.
     struct Trigrams;

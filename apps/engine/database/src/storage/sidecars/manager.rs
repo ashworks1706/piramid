@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 
+use piramid_core::error::{Result, StorageError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -11,7 +12,6 @@ use super::offsets::EntryPointer;
 use crate::storage::centroids::Centroids;
 use crate::storage::codec;
 use crate::storage::manifest::CollectionMetadata;
-use piramid_core::error::{Result, StorageError};
 
 /// Owns the path and serialization for every file beside a collection's base path.
 #[derive(Clone, Copy)]
@@ -110,8 +110,8 @@ impl<'a> SidecarManager<'a> {
         let Some(data) = Self::read_optional(&path)? else {
             return Ok(HashMap::new());
         };
-        codec::decode(&data).map_err(|e| {
-            StorageError::CorruptedSidecar(format!("failed to decode {path}: {e}")).into()
+        codec::decode(&data).map_err(|error| {
+            StorageError::CorruptedSidecar(format!("failed to decode {path}: {error}")).into()
         })
     }
 
@@ -140,8 +140,8 @@ impl<'a> SidecarManager<'a> {
         let Some(data) = Self::read_optional(&path)? else {
             return Ok(None);
         };
-        codec::decode(&data).map(Some).map_err(|e| {
-            StorageError::CorruptedSidecar(format!("failed to decode {path}: {e}")).into()
+        codec::decode(&data).map(Some).map_err(|error| {
+            StorageError::CorruptedSidecar(format!("failed to decode {path}: {error}")).into()
         })
     }
 

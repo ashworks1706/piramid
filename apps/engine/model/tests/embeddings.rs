@@ -5,12 +5,13 @@
 )]
 //! Embedding providers and retries.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
 use piramid_model::embeddings::retry::RetryConfig;
 use piramid_model::embeddings::{
     Embedder, EmbeddingError, EmbeddingResponse, EmbeddingResult, RetryEmbedder,
 };
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 
 struct MockEmbedder {
     calls: Arc<AtomicU32>,
@@ -53,7 +54,7 @@ impl Embedder for MockEmbedder {
 async fn retry_succeeds_after_failures() {
     let embedder = MockEmbedder::new(2);
     let calls = embedder.calls.clone();
-    let retry = RetryEmbedder::with_options(
+    let retry = RetryEmbedder::with_config(
         Arc::new(embedder),
         RetryConfig {
             max_retries: 3,
@@ -62,15 +63,15 @@ async fn retry_succeeds_after_failures() {
         },
     );
 
-    let res = retry.embed("hello").await;
-    assert!(res.is_ok());
+    let response = retry.embed("hello").await;
+    assert!(response.is_ok());
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
 async fn retry_exhausts_and_errors() {
     let embedder = MockEmbedder::new(5);
-    let retry = RetryEmbedder::with_options(
+    let retry = RetryEmbedder::with_config(
         Arc::new(embedder),
         RetryConfig {
             max_retries: 2,
@@ -79,6 +80,6 @@ async fn retry_exhausts_and_errors() {
         },
     );
 
-    let res = retry.embed("hello").await;
-    assert!(res.is_err());
+    let response = retry.embed("hello").await;
+    assert!(response.is_err());
 }

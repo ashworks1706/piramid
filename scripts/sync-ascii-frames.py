@@ -4,48 +4,59 @@
 Regenerates apps/website/lib/cli-frames.ts from apps/cli/assets/ascii_motion_frames.rs_inc.
 Rows and columns blank in every frame are trimmed, so all frames keep the same dimensions.
 """
+
 import json
-import pathlib
 import re
+from pathlib import Path
 
-root = pathlib.Path(__file__).resolve().parent.parent
-src = root / "apps/cli/assets/ascii_motion_frames.rs_inc"
-dst = root / "apps/website/lib/cli-frames.ts"
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "apps/cli/assets/ascii_motion_frames.rs_inc"
+TARGET = ROOT / "apps/website/lib/cli-frames.ts"
 
-raw = [f.split("\n") for f in re.findall(r'r#"(.*?)"#', src.read_text(), re.S)]
+HEADER = """\
+// Generated from apps/cli/assets/ascii_motion_frames.rs_inc, the same frames the CLI plays.
+// Regenerate with scripts/sync-ascii-frames.py after changing that file.
 
-height = max(len(f) for f in raw)
-frames = [f + [""] * (height - len(f)) for f in raw]
+"""
 
-# in every frame, not in each one alone. otherwise every frame gets another size and the logo
-# jumps.
-# Rows and columns that are blank in every frame can go.
-def row_used(i):
-    return any(i < len(f) and f[i].strip() for f in frames)
 
-def col_used(c):
-    return any(c < len(line) and line[c] != " " for f in frames for line in f)
+def read_frames() -> list[list[str]]:
+    """Every frame as a list of lines."""
+    frames = re.findall(r'r"(.*?)"', SOURCE.read_text(), re.S)
+    return [frame.split("\n") for frame in frames]
 
-top = next((i for i in range(height) if row_used(i)), 0)
-bottom = next((i for i in range(height - 1, -1, -1) if row_used(i)), height - 1)
 
-width = max(len(line) for f in frames for line in f)
-left = next((c for c in range(width) if col_used(c)), 0)
-right = next((c for c in range(width - 1, -1, -1) if col_used(c)), width - 1)
+def trim(frames: list[list[str]]) -> list[list[str]]:
+    """Cuts every frame to the rows and columns that any frame draws in."""
+    # in every frame, not in each one alone. otherwise every frame gets another size and the logo
+    # jumps.
+    drawn = [
+        (row, column)
+        for frame in frames
+        for row, line in enumerate(frame)
+        for column, glyph in enumerate(line)
+        if glyph != " "
+    ]
+    rows = [row for row, _ in drawn]
+    columns = [column for _, column in drawn]
+    top, bottom = min(rows), max(rows)
+    left, right = min(columns), max(columns)
 
-out = []
-for f in frames:
-    rows = []
-    for line in f[top : bottom + 1]:
-        padded = line.ljust(right + 1)
-        rows.append(padded[left : right + 1].rstrip())
-    out.append("\n".join(rows))
+    trimmed = []
+    for frame in frames:
+        missing_lines = [""] * (bottom + 1 - len(frame))
+        lines = (frame + missing_lines)[top : bottom + 1]
+        trimmed.append([line[left : right + 1].rstrip() for line in lines])
+    return trimmed
 
-dst.write_text(
-    "// Generated from apps/cli/assets/ascii_motion_frames.rs_inc, the same frames the CLI plays.\n"
-    "// Regenerate with scripts/sync-ascii-frames.py after changing that file.\n\n"
-    "export const CLI_FRAMES: string[] = "
-    + json.dumps(out, ensure_ascii=False, indent=2)
-    + ";\n"
-)
-print(f"wrote {len(out)} frames, {bottom - top + 1} rows x {right - left + 1} cols")
+
+def main() -> None:
+    frames = trim(read_frames())
+    texts = json.dumps(["\n".join(frame) for frame in frames], ensure_ascii=False, indent=2)
+    TARGET.write_text(f"{HEADER}export const CLI_FRAMES: string[] = {texts};\n")
+    width = max(len(line) for frame in frames for line in frame)
+    print(f"wrote {len(frames)} frames, {len(frames[0])} rows x {width} cols")
+
+
+if __name__ == "__main__":
+    main()

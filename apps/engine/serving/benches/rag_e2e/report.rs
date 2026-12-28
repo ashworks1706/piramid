@@ -1,5 +1,7 @@
 //! Measurements of one question under one arm, their per-arm summary, and the markdown table.
 
+use std::time::Duration;
+
 use serde::Serialize;
 
 use super::scoring::{mean, percentile};
@@ -77,41 +79,55 @@ pub struct ArmSummary {
     pub exact_match: Option<f64>,
 }
 
+/// A duration in milliseconds.
+pub fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1e3
+}
+
 /// Summarize the records of arm.
 pub fn summarize(arm: &'static str, records: &[Record]) -> ArmSummary {
-    let mine: Vec<&Record> = records.iter().filter(|record| record.arm == arm).collect();
+    let arm_records: Vec<&Record> = records.iter().filter(|record| record.arm == arm).collect();
     let spread = |field: fn(&Record) -> Option<f64>| {
-        let values: Vec<f64> = mine.iter().filter_map(|record| field(record)).collect();
+        let values: Vec<f64> = arm_records
+            .iter()
+            .filter_map(|record| field(record))
+            .collect();
         Some(Spread {
             p50: percentile(&values, 0.5)?,
             p95: percentile(&values, 0.95)?,
         })
     };
-    let share = |hits: usize, total: usize| (total > 0).then(|| hits as f64 / total as f64);
-    let recalls: Vec<bool> = mine.iter().filter_map(|record| record.recall).collect();
-    let decode: Vec<f64> = mine
+    let share = |hits: usize, total: usize| (total > 0).then_some(hits as f64 / total as f64);
+    let recalls: Vec<bool> = arm_records
+        .iter()
+        .filter_map(|record| record.recall)
+        .collect();
+    let decode_rates: Vec<f64> = arm_records
         .iter()
         .filter_map(|record| record.decode_tokens_per_sec)
         .collect();
-    let completion: Vec<f64> = mine
+    let completion_tokens: Vec<f64> = arm_records
         .iter()
         .map(|record| record.completion_tokens as f64)
         .collect();
     ArmSummary {
         arm,
-        questions: mine.len(),
+        questions: arm_records.len(),
         embed_ms: spread(|record| record.embed_ms),
         search_ms: spread(|record| record.search_ms),
         fetch_ms: spread(|record| record.fetch_ms),
         retrieval_ms: spread(|record| record.retrieval_ms),
         prefill_ms: spread(|record| record.prefill_ms),
         ttft_ms: spread(|record| record.ttft_ms),
-        decode_tokens_per_sec: mean(&decode),
-        completion_tokens: mean(&completion),
+        decode_tokens_per_sec: mean(&decode_rates),
+        completion_tokens: mean(&completion_tokens),
         recall_at_k: share(recalls.iter().filter(|hit| **hit).count(), recalls.len()),
         exact_match: share(
-            mine.iter().filter(|record| record.exact_match).count(),
-            mine.len(),
+            arm_records
+                .iter()
+                .filter(|record| record.exact_match)
+                .count(),
+            arm_records.len(),
         ),
     }
 }
@@ -124,9 +140,10 @@ pub fn markdown_table(summaries: &[ArmSummary], k: usize) -> String {
             |spread| format!("{:.1} / {:.1}", spread.p50, spread.p95),
         )
     };
-    let number = |value: Option<f64>| value.map_or_else(|| "-".to_string(), |v| format!("{v:.1}"));
+    let number =
+        |value: Option<f64>| value.map_or_else(|| "-".to_string(), |value| format!("{value:.1}"));
     let percent = |value: Option<f64>| {
-        value.map_or_else(|| "-".to_string(), |v| format!("{:.1}%", v * 100.0))
+        value.map_or_else(|| "-".to_string(), |value| format!("{:.1}%", value * 100.0))
     };
 
     let mut table = format!(

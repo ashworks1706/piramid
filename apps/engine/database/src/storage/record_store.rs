@@ -7,17 +7,23 @@
 // why so wasteful? because its simple and safe. if we crash in the middle of a write, the old
 // version is still there, untouched.
 
-use memmap2::MmapMut;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use crate::storage::codec;
-use crate::storage::sidecars::{
-    create_mmap, ensure_file_size, grow_mmap_if_needed, warm_mmap, EntryPointer,
-};
+use memmap2::MmapMut;
 use piramid_core::config::CollectionConfig;
 use piramid_core::error::{Result, StorageError};
 use piramid_core::Document;
+use uuid::Uuid;
+
+use crate::storage::codec;
+use crate::storage::sidecars::{
+    create_mmap, ensure_file_size, grow_mmap_if_needed, mapped_or_file_len, warm_mmap, EntryPointer,
+};
+
+/// Size a new data file starts with when it is not memory-mapped.
+const UNMAPPED_INITIAL_BYTES: u64 = 1024 * 1024;
 
 /// A collection's data file, memory-mapped when the configuration allows.
 pub struct RecordStore {
@@ -35,7 +41,7 @@ impl RecordStore {
     pub fn open(
         path: &str,
         config: &CollectionConfig,
-        offsets: &std::collections::HashMap<uuid::Uuid, EntryPointer>,
+        offsets: &HashMap<Uuid, EntryPointer>,
     ) -> Result<Self> {
         let data_file = OpenOptions::new()
             .read(true)
@@ -44,8 +50,8 @@ impl RecordStore {
             .truncate(false)
             .open(path)?;
 
-        let initial_size = initial_size(config);
-        ensure_file_size(&data_file, initial_size)?;
+        let initial_bytes = initial_bytes(config);
+        ensure_file_size(&data_file, initial_bytes)?;
 
         let mmap = if config.memory.use_mmap {
             Some(create_mmap(&data_file)?)
@@ -56,7 +62,7 @@ impl RecordStore {
         Ok(Self {
             data_file,
             mmap,
-            append_cursor: next_append_offset(offsets),
+            append_cursor: end_of_records(offsets),
         })
     }
 
@@ -64,10 +70,10 @@ impl RecordStore {
     pub fn append(&mut self, bytes: &[u8]) -> Result<EntryPointer> {
         let length = record_length(bytes.len())?;
         let offset = self.append_cursor;
-        let required_size = offset + u64::from(length);
-        grow_mmap_if_needed(&mut self.mmap, &self.data_file, required_size)?;
+        let required_bytes = offset + u64::from(length);
+        grow_mmap_if_needed(&mut self.mmap, &self.data_file, required_bytes)?;
         self.write_at(offset, bytes)?;
-        self.append_cursor = required_size;
+        self.append_cursor = required_bytes;
         Ok(EntryPointer::new(offset, length))
     }
 
@@ -80,18 +86,18 @@ impl RecordStore {
 
     // same as append, but the file grows once for the whole batch and not a little bit for every
     // document.
-    /// Write each entry's bytes at the end of the file, in order, and return where each landed.
-    pub fn append_batch(&mut self, entries: &[(uuid::Uuid, Vec<u8>)]) -> Result<Vec<EntryPointer>> {
-        let lengths = entries
+    /// Write the bytes of each document at the end of the file, in order, and return where each landed.
+    pub fn append_batch(&mut self, documents: &[(Uuid, Vec<u8>)]) -> Result<Vec<EntryPointer>> {
+        let lengths = documents
             .iter()
             .map(|(_, bytes)| record_length(bytes.len()))
             .collect::<Result<Vec<u32>>>()?;
         let total_bytes: u64 = lengths.iter().copied().map(u64::from).sum();
-        let required_size = self.append_cursor + total_bytes;
-        grow_mmap_if_needed(&mut self.mmap, &self.data_file, required_size)?;
+        let required_bytes = self.append_cursor + total_bytes;
+        grow_mmap_if_needed(&mut self.mmap, &self.data_file, required_bytes)?;
 
-        let mut pointers = Vec::with_capacity(entries.len());
-        for ((_, bytes), length) in entries.iter().zip(lengths) {
+        let mut pointers = Vec::with_capacity(documents.len());
+        for ((_, bytes), length) in documents.iter().zip(lengths) {
             let offset = self.append_cursor;
             self.write_at(offset, bytes)?;
             self.append_cursor += u64::from(length);
@@ -102,15 +108,15 @@ impl RecordStore {
 
     /// Read and decode the document at pointer.
     pub fn read_document(&self, pointer: &EntryPointer) -> Result<Document> {
-        let bytes = self.read_bytes(pointer).map_err(|e| {
+        let bytes = self.read_bytes(pointer).map_err(|error| {
             StorageError::ReadFailed(format!(
-                "failed to read document at offset {} length {}: {e}",
+                "failed to read document at offset {} length {}: {error}",
                 pointer.offset, pointer.length
             ))
         })?;
-        codec::decode(&bytes).map_err(|e| {
+        codec::decode(&bytes).map_err(|error| {
             StorageError::CorruptedData(format!(
-                "failed to decode document at offset {} length {}: {e}",
+                "failed to decode document at offset {} length {}: {error}",
                 pointer.offset, pointer.length
             ))
             .into()
@@ -124,9 +130,7 @@ impl RecordStore {
 
     /// Length of the mapping, or of the file when it is not mapped.
     pub fn mapped_len(&self) -> Result<usize> {
-        let len =
-            crate::storage::sidecars::mapped_or_file_len(self.mmap.as_deref(), &self.data_file)?;
-        Ok(len as usize)
+        Ok(mapped_or_file_len(self.mmap.as_deref(), &self.data_file)? as usize)
     }
 
     /// Fault the mapped file into the page cache. Does nothing when it is not mapped.
@@ -180,15 +184,15 @@ impl RecordStore {
 }
 
 /// The length of a record as a pointer stores it, or an error when it does not fit in a u32.
-pub fn record_length(len: usize) -> Result<u32> {
-    u32::try_from(len).map_err(|_| {
+pub fn record_length(bytes: usize) -> Result<u32> {
+    u32::try_from(bytes).map_err(|_| {
         StorageError::InvalidVectorData("encoded document exceeds 4 GiB".into()).into()
     })
 }
 
 // after a restart nobody tells us where the end was. but we know where every document is, so the
 // end of the furthest one is it.
-fn next_append_offset(offsets: &std::collections::HashMap<uuid::Uuid, EntryPointer>) -> u64 {
+fn end_of_records(offsets: &HashMap<Uuid, EntryPointer>) -> u64 {
     offsets
         .values()
         .map(|pointer| pointer.offset + u64::from(pointer.length))
@@ -196,10 +200,10 @@ fn next_append_offset(offsets: &std::collections::HashMap<uuid::Uuid, EntryPoint
         .unwrap_or(0)
 }
 
-fn initial_size(config: &CollectionConfig) -> u64 {
+fn initial_bytes(config: &CollectionConfig) -> u64 {
     if config.memory.use_mmap {
         config.memory.initial_mmap_size as u64
     } else {
-        1024 * 1024
+        UNMAPPED_INITIAL_BYTES
     }
 }

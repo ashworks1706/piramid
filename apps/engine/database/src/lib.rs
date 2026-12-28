@@ -6,6 +6,7 @@ pub mod storage;
 
 mod collection;
 mod document;
+mod scorer;
 
 pub use collection::{
     collection_names, compact, record_path, CheckpointManager, Collection, CollectionHandle,

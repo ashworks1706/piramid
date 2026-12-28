@@ -3,6 +3,7 @@
 #[cfg(feature = "gpu-cuda")]
 mod cuda;
 mod parallel;
+mod rows;
 mod scalar;
 mod simd;
 
