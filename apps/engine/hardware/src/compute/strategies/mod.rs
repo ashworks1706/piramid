@@ -16,6 +16,8 @@ use crate::compute::error::{ComputeError, ComputeResult};
 use crate::compute::kernels::DistanceKernels;
 use crate::compute::mode::ExecutionMode;
 
+// they hold no data, so one of each for the whole program is enough and nobody has to pass them
+// around in an Arc.
 static SCALAR: ScalarStrategy = ScalarStrategy;
 static SIMD: SimdStrategy = SimdStrategy;
 static PARALLEL: ParallelStrategy = ParallelStrategy;
@@ -47,6 +49,8 @@ pub fn compiled(mode: ExecutionMode) -> ComputeResult<()> {
     }
 }
 
+// the easy thing would be: no gpu? ok take the cpu. but then you run a benchmark, write "gpu: 40
+// ms" in your notes, and it was the cpu the whole time. so rather an error.
 /// The strategy serving a mode, resolving Auto first; an unavailable strategy is an error.
 pub fn for_mode(mode: ExecutionMode) -> ComputeResult<&'static dyn DistanceKernels> {
     let strategy: &'static dyn DistanceKernels = match mode.resolve() {

@@ -1,5 +1,13 @@
 //! Serving the router on a listener until a shutdown signal, then draining and checkpointing.
 
+// starting is easy, stopping is the interesting part. order:
+// 1. dont take new connections, let the running ones finish
+// 2. took too long? go on anyway
+// 3. stop the model
+// 4. write everything to disk
+// if we just died, the data would still be in the wal, but the next start would have to replay
+// it.
+
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -48,6 +56,9 @@ pub enum ServeError {
     InferenceShutdownTask(#[source] tokio::task::JoinError),
 }
 
+// the classic mistake: a database open to the whole internet without a password, because somebody
+// changed 127.0.0.1 to 0.0.0.0 to "make it work". so we dont start, and the message says exactly
+// what to do.
 /// Refuses a non-loopback listener when no key is set and the operator has not opted out.
 pub fn check_exposure(address: SocketAddr, auth: &AuthConfig) -> Result<(), ServeError> {
     if address.ip().is_loopback() || auth.api_key.is_some() || auth.allow_unauthenticated {
@@ -105,6 +116,7 @@ where
     tokio::pin!(server);
 
     let served = tokio::select! {
+        // if both are ready at the same time, look at the shutdown signal first.
         biased;
         _ = signal_received => {
             tracing::info!(
@@ -147,6 +159,8 @@ where
     shutdown_outcome(served, checkpointed, inference_shutdown)
 }
 
+// all three were tried before we come here. we can only report one, so the order is by how bad it
+// is.
 /// The first failure of serving, checkpointing and inference shutdown, in that order.
 pub fn shutdown_outcome(
     served: std::io::Result<()>,

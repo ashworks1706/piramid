@@ -83,6 +83,12 @@ pub enum Dtype {
     Bf16,
 }
 
+// batching = the gpu is a bus. driving with one person costs almost the same as with eight, so
+// fill the seats.
+//
+// continuous: people can get on at every stop, not only when the bus is empty again.
+// chunked_prefill: somebody with 100 suitcases (a very long prompt) loads them a few at a time,
+// so the others dont have to wait.
 /// How requests become forward passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -123,6 +129,12 @@ impl Default for BatchingConfig {
     }
 }
 
+// the kv cache: for every new token the model looks back at all the old ones. it would have to
+// calculate the keys and values of them again every time, so we keep them. more memory, much less
+// work.
+//
+// pages of 16 tokens, because we never know how long an answer gets. so give out small pieces
+// when they are needed, and not one huge block at the start.
 /// Paged key/value cache for attention.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -170,6 +182,11 @@ pub enum Preemption {
     Swap,
 }
 
+// the model gives a score for every word it knows, and here we decide how to pick:
+// temperature 0 -> always the best one, same answer every time
+// higher -> more random
+// top_k -> only from the best k
+// top_p -> only from the best ones that together make p percent
 /// How the next token is drawn from the logits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -214,6 +231,9 @@ impl Default for SamplingConfig {
     }
 }
 
+// the big idea of the project, and its not built yet. today: search first, put the text in the
+// prompt, generate. the idea here: search while the model is thinking. the settings are already
+// here so the shape is clear, but validate refuses all of them except chunk_tokens.
 /// Retrieval fused into the forward pass, through piramid_model::fusion::RetrievalHook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -320,6 +340,8 @@ pub enum DeadlineMiss {
     Error,
 }
 
+// also not built yet. the idea: if the same document is retrieved again and again, why read it
+// from zero every time? keep its keys and values and just put them in.
 /// Precomputed key/value states for retrieved documents, reused at prefill.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -499,6 +521,8 @@ impl SamplingConfig {
         if self.stop.iter().any(String::is_empty) {
             return Err("stop strings must not be empty".into());
         }
+        // temperature 0 always takes the best token, so top_k, top_p and seed would do nothing.
+        // if you set them you probably think they do something, so tell you.
         if self.temperature == 0.0 {
             for (field, set) in [
                 ("top_p", self.top_p.is_some()),

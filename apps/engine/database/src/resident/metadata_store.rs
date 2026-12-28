@@ -5,11 +5,15 @@ use std::collections::HashMap;
 use piramid_core::metadata::{Metadata, MetadataValue};
 use uuid::Uuid;
 
+// a filter like "only pdfs" has to look at the metadata of many documents. from disk that would
+// be slower than the search itself, so all of it stays in memory.
 /// Per-document metadata for every live document, keyed by id, with no bound and no eviction.
 #[derive(Default)]
 pub struct MetadataStore {
     entries: HashMap<Uuid, Metadata>,
     /// Sum of the approximate bytes of every entry.
+    // counted while we add and remove, so asking "how much memory?" doesnt have to walk over
+    // everything.
     usage_bytes: usize,
 }
 

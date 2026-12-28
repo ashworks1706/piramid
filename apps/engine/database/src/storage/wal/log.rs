@@ -1,5 +1,10 @@
 //! Write-ahead log: one JSON entry per line, each with a monotonic sequence number.
 
+// WAL = write ahead log. its a diary: first write down what you are going to do, then do it. if
+// the power goes out in the middle, open the diary and do the last lines again.
+//
+// json and one line each, so you can just open it and read it.
+
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::PathBuf;
@@ -19,6 +24,9 @@ pub struct Wal {
     path: PathBuf,
     /// Sequence number the next logged entry receives.
     pub next_seq: u64,
+    // flush = give it to the os. fsync = wait until its really on the disk. with only a flush, a
+    // crash of our program loses nothing, but a power cut can lose the last entries. fsync is
+    // safe for that too, but every single write waits for the disk.
     /// Calls fsync after every entry.
     sync_on_write: bool,
 }
@@ -55,6 +63,8 @@ impl Wal {
         Ok(Some(std::fs::metadata(&self.path)?.len()))
     }
 
+    // every entry has a number that only goes up. the last checkpoint says "everything until 120
+    // is saved", so start at 121.
     /// Replay entries with a seq greater than min_seq.
     pub fn replay(&self, min_seq: u64) -> Result<Vec<WalEntry>> {
         if self.file.is_none() {
@@ -124,6 +134,8 @@ impl Wal {
         Ok(())
     }
 
+    // everything in here is saved somewhere else now, so the diary can start with an empty page.
+    // otherwise it grows forever and every start replays the whole life of the collection.
     /// Truncates the log and starts again. Safe only after a checkpoint.
     pub fn rotate(&mut self) -> Result<()> {
         if self.file.is_none() {

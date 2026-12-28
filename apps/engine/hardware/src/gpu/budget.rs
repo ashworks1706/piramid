@@ -1,5 +1,12 @@
 //! Device memory budget split into pools for weights, kv cache and vectors, or shared by all three.
 
+// the problem: weights, kv cache and vectors all want the same memory. if everybody just takes,
+// the last one gets an out of memory error in the middle of a request. so this is like a bank
+// account: first ask here, then allocate.
+//
+// important: this doesnt allocate anything, its only the numbers. if some code forgets to ask, we
+// dont know about it.
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -90,6 +97,8 @@ pub struct DeviceBudget {
     accounts: Arc<Accounts>,
 }
 
+// like a library card for bytes. as long as you hold it, they are yours. drop it and they go
+// back, so there is no "release" that somebody can forget.
 /// Bytes held in a pool, returned when dropped.
 #[derive(Debug)]
 #[must_use = "the bytes are returned as soon as the reservation is dropped"]
@@ -133,6 +142,7 @@ impl DeviceBudget {
             ))
         })?;
         let (shared, capacity) = match settings.shares {
+            // no shares -> everybody takes from the same pot, first come first served.
             None => (true, [usable; 3]),
             Some(shares) => {
                 let parts = [shares.weights, shares.kv_cache, shares.vectors];
@@ -203,6 +213,10 @@ impl DeviceBudget {
                     limit.saturating_sub(current)
                 )));
             };
+            // why not just "check if it fits, then add"? because two threads can check at the
+            // same time, both see 10 GB free, and both take 8. so we say: change it from current
+            // to next, but only if its still current. if somebody was faster, take the new number
+            // and try again.
             match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
             {
                 Ok(_) => break,

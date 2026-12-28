@@ -155,6 +155,8 @@ export function CliLogo() {
     if (index >= last) {
       return;
     }
+    // some people get dizzy from animations and turn them off in their system. for them we jump
+    // right to the last picture.
     const reduce = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
     ).matches;
@@ -162,6 +164,7 @@ export function CliLogo() {
       () => setIndex((at) => (reduce ? last : at + 1)),
       reduce ? 0 : FRAME_MS,
     );
+    // if you leave the page in the middle, the timer has to go too.
     return () => window.clearTimeout(timer);
   }, [index, last]);
 

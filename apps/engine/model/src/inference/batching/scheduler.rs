@@ -1,5 +1,16 @@
 //! Packs sequences into forward steps under the batch, token and page limits.
 
+// the gpu is like a bus. driving with 1 person costs almost the same as with 30, so we want it
+// full. this file decides who gets on.
+//
+// the simple way: wait for 8 requests, run them together until all are done. problem: one wants
+// 10 tokens, another wants 1000 -> the first seat stays empty for 990 steps. so we decide again
+// before every single step who is on the bus. thats continuous batching.
+//
+// two kinds of work:
+// prefill = read the prompt, many tokens at once
+// decode = write the answer, one token per step
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -19,6 +30,8 @@ pub struct SchedulerLimits {
     pub max_batched_tokens: usize,
     /// Whether sequences are admitted into a running batch before it drains.
     pub continuous: bool,
+    // a prompt with 20000 tokens would block the bus and everybody else would see their text
+    // freeze. so it goes in small pieces, and the others keep writing in between.
     /// Split prefill across steps.
     pub chunked_prefill: bool,
     /// Tokens per prefill chunk when chunked.
@@ -75,6 +88,8 @@ impl<P> Sequence<P> {
         self.tokens.len() - self.prompt_len
     }
 
+    // 1 -> we are writing. more than 1 -> we are still reading the prompt (or reading again after
+    // we got kicked out).
     fn pending(&self) -> usize {
         self.tokens.len() - self.computed
     }
@@ -144,6 +159,8 @@ impl<P> Scheduler<P> {
         }
     }
 
+    // say no right here at the door, with a reason. not after waiting 30 seconds for something
+    // that could never work.
     /// Queue a sequence, refusing one that can never fit or a full queue.
     pub fn submit(&mut self, sequence: Sequence<P>) -> Result<(), InferenceError> {
         let total = sequence.prompt_len + sequence.max_new_tokens;
@@ -185,6 +202,8 @@ impl<P> Scheduler<P> {
             return Vec::new();
         };
         let expired = |sequence: &Sequence<P>| {
+            // only the ones that never started. somebody who got kicked out in the middle may have
+            // shown text to the user already, so we dont throw that away.
             !sequence.started && now.duration_since(sequence.arrived) > timeout
         };
         if !self.waiting.iter().any(expired) {
@@ -203,6 +222,10 @@ impl<P> Scheduler<P> {
         gone
     }
 
+    // order matters here:
+    // 1. the ones who are writing. they need only 1 token each and a user is watching the text
+    // 2. the ones still reading their prompt
+    // 3. new ones from the queue, if there is budget left
     /// Plan the next step.
     pub fn plan(&mut self) -> PlannedStep<P> {
         let mut step = PlannedStep::default();
@@ -251,6 +274,7 @@ impl<P> Scheduler<P> {
             };
         }
 
+        // continuous off -> nobody gets on until the bus is completely empty.
         let admit = self.limits.continuous || self.running.is_empty();
         while admit && budget > 0 && self.running.len() < self.limits.max_batch_size {
             let Some(mut sequence) = self.waiting.pop_front() else {
@@ -286,6 +310,8 @@ impl<P> Scheduler<P> {
         step
     }
 
+    // how many tokens of this one do we do now? without chunking its all or nothing, except when
+    // its alone, otherwise a big one would wait forever.
     fn chunk(&self, pending: usize, budget: usize, alone: bool) -> Option<usize> {
         if self.limits.chunked_prefill {
             Some(pending.min(self.limits.prefill_chunk_tokens).min(budget))
@@ -299,10 +325,15 @@ impl<P> Scheduler<P> {
     fn return_to_queue(&mut self, mut sequence: Sequence<P>) {
         let table = std::mem::take(&mut sequence.table);
         self.allocator.release(table);
+        // we give the pages back, so everything we calculated is gone and has to be done again.
+        // sounds bad, but the tokens themselves are still there, so no text gets lost, it only
+        // costs time.
         sequence.computed = 0;
         self.waiting.push_front(sequence);
     }
 
+    // memory is full, but somebody needs one more page. so kick somebody out: the one who came
+    // last, because it lost the least. and never one that is already in this step.
     /// Reserves pages for the sequence at index, preempting others until it fits, or None if it can't.
     fn make_room(
         &mut self,
@@ -347,10 +378,13 @@ impl<P> Scheduler<P> {
                 return false;
             }
         };
+        // from 0, because a new token looks at everything before it and not only at the new part.
         let context_slots = self.allocator.slots(&sequence.table, 0, end);
         let first_step = !sequence.started;
         sequence.started = true;
         sequence.computed = end;
+        // in the middle of a prompt we already know the next word, its written there. only after
+        // the last token do we need the model to guess.
         let samples = end == sequence.tokens.len();
         step.batch.sequences.push(StepSequence {
             tokens: sequence.tokens[start..end].to_vec(),
@@ -385,6 +419,8 @@ impl<P> Scheduler<P> {
         }
     }
 
+    // publish first, then release. other way around the pages could already belong to somebody
+    // else.
     /// Removes a running or waiting sequence, releasing its pages and publishing its prefix for reuse.
     pub fn remove(&mut self, id: u64) -> Option<Sequence<P>> {
         let mut sequence = if let Some(index) = self.running.iter().position(|s| s.id == id) {

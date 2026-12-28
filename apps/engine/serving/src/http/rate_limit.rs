@@ -1,5 +1,8 @@
 //! Per-client token bucket rate limiting, keyed by peer IP address.
 
+// token bucket: everyone has a bucket with some coins. a request costs one coin, and coins come
+// back slowly. so a short burst is fine, but doing it all the time is not.
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +31,8 @@ impl RateLimit {
     /// Builds a limiter for the configured rate and burst; errors on zero or an inhuman rate.
     pub fn new(config: &RateLimitConfig) -> Result<Self, String> {
         config.validate()?;
+        // the library doesnt want "10 per second", it wants "one coin every ... nanoseconds". 1
+        // second / 10 = 100 ms.
         let period_nanos = 1_000_000_000 / u64::from(config.requests_per_second);
         let limiter = GovernorConfigBuilder::default()
             .period(Duration::from_nanos(period_nanos))
@@ -44,6 +49,8 @@ impl RateLimit {
         GovernorLayer::new(self.limiter.clone()).error_handler(rejection)
     }
 
+    // a full bucket is the same as no bucket, a new one starts full too. so we can throw it away.
+    // otherwise we would remember every ip address that ever came by.
     /// Drops the buckets of clients that are back at full capacity, on the given period, forever.
     pub async fn sweep(self, period: Duration) {
         let mut interval = tokio::time::interval(period);

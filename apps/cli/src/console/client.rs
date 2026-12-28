@@ -1,5 +1,11 @@
 //! The view the dashboard takes of a running server, mirroring serving::services::api wire shapes.
 
+// the console talks to the server over http like everybody else, no secret door. so it can also
+// watch a server on another machine.
+//
+// the structs here are a copy of only the fields we show. a new field in the server doesnt break
+// us.
+
 use std::time::Duration;
 
 use piramid_core::config::{ApiKey, API_KEY_ENV};
@@ -257,6 +263,7 @@ impl Client {
                 HeaderValue::from_str(&format!("Bearer {}", key.expose())).map_err(|_| {
                     ClientError::Build(format!("{API_KEY_ENV} is not a valid header value"))
                 })?;
+            // so the key doesnt show up when somebody prints the headers.
             value.set_sensitive(true);
             headers.insert(AUTHORIZATION, value);
         }
@@ -280,6 +287,7 @@ impl Client {
 
     /// One refresh. Metrics, readiness and the collection list are requested concurrently.
     pub async fn snapshot(&self) -> Result<Snapshot, ClientError> {
+        // all three at the same time. one after the other would mean waiting three times.
         let (metrics, ready, list) = tokio::join!(
             self.get("/api/metrics"),
             self.get("/api/readyz"),
@@ -380,6 +388,8 @@ pub fn render_config(response: &serde_json::Value) -> Result<String, ClientError
         .map_err(|e| ClientError::Decode(CONFIG_PATH.to_owned(), e.to_string()))
 }
 
+// errors are wrapped like an onion: "error sending request" -> "client error" -> "connection
+// refused". only the last one helps you.
 /// The innermost reason a request failed, such as the refused connection or the timeout.
 pub fn root_cause(error: &reqwest::Error) -> String {
     let mut source: &dyn std::error::Error = error;

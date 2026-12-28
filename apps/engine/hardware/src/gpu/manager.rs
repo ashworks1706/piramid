@@ -1,5 +1,8 @@
 //! Opens a device and holds its memory budget and streams for everything else to borrow.
 
+// one process, one owner of the gpu. everybody else borrows from here. otherwise the model and
+// the search would both open the device and not know about each other.
+
 use crate::gpu::budget::{BudgetSettings, DeviceBudget};
 use crate::gpu::device::Device;
 use crate::gpu::error::{GpuError, GpuResult};

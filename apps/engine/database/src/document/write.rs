@@ -1,3 +1,13 @@
+// every write goes the same way:
+// 1. check everything, touch nothing
+// 2. write it in the wal
+// 3. write it to the data file
+// 4. update offsets, manifest and memory
+// 5. maybe a checkpoint
+//
+// the checks come first because after step 2 there is no way back. what is in the wal will be
+// replayed.
+
 use uuid::Uuid;
 
 use super::super::collection::Collection;
@@ -56,6 +66,7 @@ pub fn insert_internal(collection: &mut Collection, entry: Document) -> Result<U
     apply_insert(collection, entry, &bytes)
 }
 
+// nothing is deleted from the file. we only forget where it is.
 pub fn delete_internal(collection: &mut Collection, id: &Uuid) -> Result<()> {
     collection.offsets.remove(id);
     collection.resident.remove(id);
@@ -98,6 +109,8 @@ pub fn insert(collection: &mut Collection, entry: Document) -> Result<Uuid> {
     Ok(id)
 }
 
+// all or nothing: check the whole batch before writing the first one. otherwise document 57 is
+// wrong and you have 56 of them stored and no idea which.
 pub fn insert_batch(collection: &mut Collection, entries: Vec<Document>) -> Result<Vec<Uuid>> {
     collection.ensure_writable()?;
     let Some(first) = entries.first() else {

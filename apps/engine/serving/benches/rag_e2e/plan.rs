@@ -9,6 +9,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Arm {
+    // like an exam without the book. its the zero line: if rag isnt better than this, we dont
+    // need it.
     /// The question alone, with no retrieval.
     ClosedBook,
     /// Passages from a separate piramid server over HTTP, placed before prefill.
@@ -106,6 +108,8 @@ impl Plan {
         let mut embedding: EmbeddingConfig =
             serde_json::from_str(&required("PIRAMID_BENCH_EMBEDDING")?)
                 .map_err(|e| format!("PIRAMID_BENCH_EMBEDDING: {e}"))?;
+        // the second arm asks the same questions again. with the cache on, it would get the
+        // vectors for free and look super fast.
         embedding.cache.enabled = false;
         if embedding.provider == EmbeddingProvider::OpenAI {
             embedding.api_key = lookup("OPENAI_API_KEY")?;
@@ -127,6 +131,7 @@ impl Plan {
         if let Some(arm) = arms
             .iter()
             .enumerate()
+            // was this arm already in the part before it? then its double.
             .find(|(index, arm)| arms[..*index].contains(arm))
             .map(|(_, arm)| arm)
         {

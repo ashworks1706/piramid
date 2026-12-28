@@ -1,5 +1,9 @@
 //! Readings of the machine the server runs on, refreshed on a background thread.
 
+// cpu usage is not a number you can just read. its "how busy between then and now", so you always
+// need two looks. so a thread looks once per second and writes it down, and a request only reads
+// the note.
+
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -37,6 +41,8 @@ impl MachineReadings {
             .into());
         }
         let latest = Arc::new(RwLock::new(Latest::default()));
+        // weak = i can look at it, but i dont keep it alive. when the server is gone the thread
+        // cant find it anymore and stops by itself. nobody has to tell it.
         let slot = Arc::downgrade(&latest);
         std::thread::Builder::new()
             .name("piramid-machine".into())

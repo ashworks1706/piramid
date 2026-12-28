@@ -31,6 +31,8 @@ impl EmbeddingsManager {
         }
     }
 
+    // like an onion: retry on the outside, then the cache, the real provider in the middle.
+    // nobody inside knows about the layers around it.
     /// Build the full stack config names: provider, response cache, retries.
     pub fn from_config(config: &EmbeddingConfig) -> EmbeddingResult<Self> {
         let embedder = create_embedder(config)?;

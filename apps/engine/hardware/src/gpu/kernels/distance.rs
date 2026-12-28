@@ -159,6 +159,8 @@ impl DistanceModule {
         )
     }
 
+    // example: 1 million scores, k = 10. first round: 123 chunks of 8192 -> 1230 winners. second
+    // round: one chunk -> 10. done, and only 10 numbers have to travel back to the cpu.
     /// Select the k highest of the first rows scores, on the device; NaN scores are never picked.
     pub fn top_k(
         &self,
@@ -178,6 +180,8 @@ impl DistanceModule {
                 scores.len()
             )));
         }
+        // a chunk always has to be bigger than k, otherwise the winners are as many as the
+        // players and the loop below never ends.
         let chunk = SELECT_CHUNK.max(k * 4);
         let mut pass = self.select_pass(scores, None, rows, chunk, k, stream)?;
         let mut n = pass.scores.len();

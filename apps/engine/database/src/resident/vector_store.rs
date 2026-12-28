@@ -1,5 +1,12 @@
 //! The resident vector slab every search reads through.
 
+// all vectors in one long row of numbers. to find row 5 with width 768, jump to 5 * 768. thats
+// the whole trick, and thats why scoring is fast: the cpu just walks straight through.
+//
+// what about delete? we could move everything one step to the left, but thats a lot of copying,
+// and all the row numbers would change. so we leave a hole, write its number in free, and the
+// next insert moves in there.
+
 use std::collections::HashMap;
 
 use piramid_core::error::{Result, ServerError, StorageError};
@@ -43,6 +50,7 @@ impl VectorStore {
     /// Inserts or replaces the vector for id and returns its row ordinal; a width other than the
     /// store's stride is an error.
     pub fn put(&mut self, id: Uuid, vector: &[f32]) -> Result<u32> {
+        // the first vector decides the width, all the others have to follow.
         let dim = *self.dim.get_or_insert(vector.len());
         if vector.len() != dim {
             return Err(ServerError::InvalidRequest(format!(
@@ -102,6 +110,8 @@ impl VectorStore {
     }
 }
 
+// u32 and not usize, because there is one of these for every row. 4 bytes instead of 8, and 4
+// billion rows is enough for one collection.
 /// The ordinal of the row at index, or an error when it does not fit in a u32.
 pub fn ordinal_for_row(index: usize) -> Result<u32> {
     u32::try_from(index)

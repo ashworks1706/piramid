@@ -65,6 +65,8 @@ impl AuthConfig {
     }
 }
 
+// one forgotten println of the config and the key is in the logs. so the type itself refuses to
+// show it, and you have to call expose() to get it. thats easy to search for.
 /// A secret bearer key. Its Debug form is redacted.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
@@ -90,6 +92,8 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
+// token bucket: you have a jar with 200 coins, every request costs one, and 100 new ones fall in
+// every second. so a short burst is fine, but not all the time.
 /// A token bucket kept per client address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]

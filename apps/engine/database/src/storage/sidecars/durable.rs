@@ -15,6 +15,8 @@ pub(crate) fn sync_parent_dir(path: &str) -> Result<()> {
     Ok(())
 }
 
+// the thing i didnt know: the name of a file is saved in the folder, not in the file. so if you
+// only sync the file, the rename itself can still get lost. thats why we sync the folder too.
 /// Rename from over to and sync the directory, so the rename is durable once this returns.
 pub(crate) fn replace_file(from: &str, to: &str) -> Result<()> {
     fs::rename(from, to)?;
@@ -26,6 +28,13 @@ pub(crate) fn tmp_path(path: &str) -> String {
     format!("{path}.tmp")
 }
 
+// the bad way: open the file, write over it, crash in the middle -> half old, half new, all
+// broken.
+// the good way:
+// 1. write everything to a second file (x.tmp)
+// 2. fsync, so its really there
+// 3. rename it over the old one
+// a rename happens completely or not at all. so at every moment there is one good file.
 /// Replaces the file at path atomically, so a crash leaves either the old or the new bytes.
 pub(crate) fn write_atomic(path: &str, bytes: &[u8]) -> Result<()> {
     let tmp_path = tmp_path(path);

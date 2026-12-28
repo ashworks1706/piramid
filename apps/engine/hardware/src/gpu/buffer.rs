@@ -6,6 +6,8 @@ use crate::gpu::device::Device;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::stream::Stream;
 
+// two kinds. owned: we allocated it, so we clean up. borrowed: candle owns it, we only look at it
+// for a moment. if we freed that one, candle would work with memory that isnt there anymore.
 /// A typed region of device memory; owned frees on drop, borrowed never does.
 #[derive(Debug)]
 pub struct DeviceBuffer<T> {
@@ -28,6 +30,8 @@ pub struct DeviceAllocation {
 /// A plain numeric type with no padding for which every byte pattern is a valid value.
 pub trait DeviceElement: Copy + Default + sealed::Sealed {}
 
+// sealed = nobody outside can add their own type. we read the memory as raw bytes, and thats only
+// fine for plain numbers. with a String or a bool this would go wrong.
 mod sealed {
     /// Restricts [super::DeviceElement] to the primitive numeric types listed in this module.
     pub trait Sealed {}

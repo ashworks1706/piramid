@@ -92,6 +92,8 @@ pub struct GpuConfig {
     /// Independent streams opened with the device; retrieval queues on the first.
     pub streams: usize,
 
+    // cuda and candle also use a bit of memory that we dont see in our own counting. so leave 1
+    // GB alone, otherwise the budget says "fits" and the gpu says "no".
     /// Device bytes held back for fragmentation and library workspaces.
     pub reserve_bytes: u64,
 }
@@ -107,6 +109,8 @@ impl Default for GpuConfig {
     }
 }
 
+// off by default: first come, first served. on: everybody has a fixed piece, and a big kv cache
+// cant eat the place of the vectors.
 /// How device memory is divided between model weights, the KV cache and retrieval.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -165,6 +169,8 @@ impl VramSplit {
 impl GpuConfig {
     /// Reject anything the build cannot honour.
     pub fn validate(&self) -> Result<(), String> {
+        // a gpu runs threads in groups of 32. with 40 threads the second group would be mostly
+        // empty but still take the time.
         if self.distance_block_size == 0 || !self.distance_block_size.is_multiple_of(32) {
             return Err(
                 "startup.hardware.gpu.distance_block_size: must be a non-zero multiple of 32"

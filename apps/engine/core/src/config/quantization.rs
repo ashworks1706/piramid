@@ -22,6 +22,7 @@ pub enum QuantizationLevel {
     Float16,
 }
 
+// not connected yet, runtime.rs refuses everything here except the default.
 /// Which point in the pipeline quantization applies at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

@@ -1,5 +1,17 @@
 //! Inverted-file partitions of the resident rows: centroids, and the rows nearest each centroid.
 
+// IVF, the idea in one picture: you are looking for a book. you dont check all 100000 books in
+// the library, you go to the 3 shelves that fit and only look there.
+//
+// shelf = partition, the sign on the shelf = centroid (the average of all vectors in it).
+// 1. train: find nlist good centroids with k-means
+// 2. insert: put the row on the shelf with the most similar centroid
+// 3. search: compare the query with the centroids first, take the nprobe best shelves, and score
+// only the rows in there
+//
+// the price: if the best hit is on shelf number 4 and you only look at 3, you miss it. more
+// nprobe = slower but finds more.
+
 use piramid_core::config::IvfConfig;
 use piramid_core::error::{Result, SearchError};
 use piramid_hardware::compute::{DistanceKernels, Metric};
@@ -7,6 +19,8 @@ use piramid_hardware::compute::{DistanceKernels, Metric};
 use crate::storage::centroids::Centroids;
 use crate::storage::vectors::VectorSlab;
 
+// to find out where the groups are you dont need every row, a part of them shows the same
+// picture.
 /// Rows sampled per centroid when training.
 const SAMPLE_PER_CENTROID: usize = 256;
 
@@ -45,8 +59,11 @@ pub struct Partitions {
     metric: Metric,
     kernels: &'static dyn DistanceKernels,
     centroids: Option<Centroids>,
+    // only the row numbers, not the vectors. the vectors stay in the one big slab.
     /// Row ordinals of each list.
     lists: Vec<Vec<u32>>,
+    // the way back: which shelf is row 17 on, and where? without this a delete would have to
+    // search through all the shelves.
     /// The slot of each row, indexed by ordinal.
     slots: Vec<Slot>,
 }
@@ -130,6 +147,9 @@ impl Partitions {
             return;
         }
         let list = &mut self.lists[slot.list as usize];
+        // removing from the middle would move everything behind it. so take the last one and put
+        // it in the gap. the order in a list doesnt matter. but now the row that moved has a new
+        // position, so tell its slot.
         list.swap_remove(slot.position as usize);
         if let Some(&moved) = list.get(slot.position as usize) {
             self.slots[moved as usize].position = slot.position;
@@ -263,6 +283,8 @@ fn best_index(scores: &[f32]) -> usize {
     best
 }
 
+// every 10th row for example, and not the first ones. the first ones could all be from the same
+// document.
 /// Live rows of slab, at most nlist * SAMPLE_PER_CENTROID of them at an even stride, row-major.
 fn sample(slab: &VectorSlab<'_>, nlist: usize) -> Vec<f32> {
     let live: Vec<usize> = (0..slab.rows()).filter(|row| slab.live[*row]).collect();
@@ -288,6 +310,9 @@ fn nearest_centroids(
     best.fill(0);
     best_score.fill(f32::NEG_INFINITY);
     let mut scores = vec![0.0; best.len()];
+    // looks like the wrong way around, right? you would think: for every row, go through the
+    // centroids. but there are maybe 100 centroids and 25000 rows, and our kernels are good at
+    // "one against very many". so its 100 big calls and not 25000 tiny ones.
     for (index, centroid) in centroids.chunks_exact(dim).enumerate() {
         metric.calculate_batch(centroid, rows, dim, &mut scores, kernels)?;
         for ((score, best), best_score) in scores
@@ -304,6 +329,9 @@ fn nearest_centroids(
     Ok(())
 }
 
+// k-means is only as good as where it starts. two starting points next to each other fight over
+// the same group, and another group gets nobody. so: take one, then always the row that is the
+// farthest from all we already have.
 /// The nlist rows chosen by farthest-first traversal from the first row: each next seed is the row
 /// least similar to every seed chosen so far.
 fn seeds(
@@ -335,6 +363,10 @@ fn seeds(
     Ok(seeds)
 }
 
+// k-means is two steps in a loop:
+// 1. every row goes to its nearest centroid
+// 2. every centroid moves to the middle of its rows
+// until nobody changes the group anymore, or we had enough rounds.
 /// Lloyd's algorithm over rows from farthest-first seeds, stopping when no row changes centroid.
 /// Under cosine each centroid is normalized. A centroid that loses every row keeps its position.
 fn kmeans(
@@ -350,6 +382,8 @@ fn kmeans(
     let mut assignment = vec![u32::MAX; count];
     let mut next = vec![0u32; count];
     let mut best_score = vec![0.0; count];
+    // f64, because we add thousands of numbers, and with f32 the small ones get lost when the sum
+    // is big.
     let mut sums = vec![0.0f64; nlist * dim];
     let mut members = vec![0usize; nlist];
     for _ in 0..max_iterations {
@@ -384,6 +418,8 @@ fn kmeans(
             for (value, sum) in centroid.iter_mut().zip(&sums[list * dim..(list + 1) * dim]) {
                 *value = (*sum / *count as f64) as f32;
             }
+            // cosine only looks at the direction. the average of many directions is shorter than
+            // 1, so pull it back to length 1.
             if metric == Metric::Cosine {
                 let norm = centroid
                     .iter()

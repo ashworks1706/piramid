@@ -1,5 +1,14 @@
 //! Turns logits into tokens: repetition penalty, then greedy or temperature/top-k/top-p sampling.
 
+// logits = one score per word in the vocabulary, any size, also negative. here we make one word
+// out of it:
+// 1. words that were just in the text get a bit less
+// 2. temperature 0? take the best one, done
+// 3. divide by the temperature
+// 4. throw out the bad ones (top_k, top_p)
+// 5. softmax -> now its chances that add up to 1
+// 6. roll the dice
+
 use std::collections::HashSet;
 
 use piramid_core::config::SamplingConfig;
@@ -75,6 +84,8 @@ impl Sampler {
                 .iter()
                 .enumerate()
                 .filter(|(_, logit)| logit.is_finite())
+                // temperature 0.5 -> scores 2 and 1 become 4 and 2, the gap gets bigger, the best
+                // one wins more often. temperature 2 -> 1 and 0.5, now its almost equal.
                 .map(|(token, &logit)| (token_id(token), f64::from(logit) / temperature)),
         );
         if candidates.is_empty() {
@@ -84,6 +95,8 @@ impl Sampler {
         }
         let descending = |a: &(u32, f64), b: &(u32, f64)| b.1.total_cmp(&a.1);
         if let Some(k) = self.top_k.filter(|&k| k < candidates.len()) {
+            // we only want the best k in front, in any order. sorting all 150000 words for that
+            // would be a waste.
             candidates.select_nth_unstable_by(k - 1, descending);
             candidates.truncate(k);
         }
@@ -92,6 +105,8 @@ impl Sampler {
         let max = candidates[0].1;
         let probabilities = &mut self.probabilities;
         probabilities.clear();
+        // minus max first, because exp(800) is infinity. now the biggest is exp(0) = 1, and the
+        // result after dividing is the same.
         probabilities.extend(candidates.iter().map(|(_, logit)| (logit - max).exp()));
         let total: f64 = probabilities.iter().sum();
         for probability in probabilities.iter_mut() {
@@ -115,6 +130,8 @@ impl Sampler {
             }
         }
 
+        // put all chances next to each other on a line from 0 to 1 and throw a dart. big chance =
+        // big piece = more likely to be hit.
         let draw: f64 = self.rng.random();
         let mut cumulative = 0.0f64;
         for (&(token, _), probability) in candidates.iter().zip(probabilities.iter()) {
@@ -138,6 +155,8 @@ impl Sampler {
                 continue;
             }
             if let Some(logit) = logits.get_mut(token as usize) {
+                // why two cases? we always want to go down. 4 / 1.2 is smaller, ok. but -4 / 1.2
+                // is -3.3, thats bigger! so negative ones we multiply.
                 if *logit > 0.0 {
                     *logit /= penalty;
                 } else {

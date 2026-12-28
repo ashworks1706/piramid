@@ -12,6 +12,8 @@ pub struct Passage {
     pub id: String,
     /// Text stored and placed before the prompt.
     pub text: String,
+    // gold = the answer is really in there. the others are distractors, they sound right but dont
+    // help. finding the gold ones between them is the job of the search.
     /// Whether the passage supports the answer.
     pub gold: bool,
 }
@@ -41,6 +43,8 @@ impl Question {
     }
 }
 
+// strict on purpose. a broken question would only make the score a bit lower, and you would think
+// the model is bad.
 /// Parse one line of the file. Number is the one-based line number used in errors.
 pub fn parse_line(line: &str, number: usize) -> Result<Question, String> {
     let question: Question =

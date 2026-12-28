@@ -71,6 +71,9 @@ impl Precision {
     }
 }
 
+// the weights file is just a big pile of numbers. this tells us how to read it: how many layers,
+// how wide, how many heads. everything comes from config.json, so a 0.5B and a 7B model run with
+// the same code.
 /// What a checkpoint declares about its shape, read from config.json.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelSpec {
@@ -86,6 +89,8 @@ pub struct ModelSpec {
     pub layers: usize,
     /// Query heads.
     pub attention_heads: usize,
+    // often fewer than the query heads, like 14 queries and 2 kv heads. then 7 queries share one
+    // pair. thats called grouped query attention, and it makes the kv cache 7 times smaller.
     /// Key and value heads.
     pub kv_heads: usize,
     /// Width of one attention head.
@@ -174,6 +179,8 @@ impl ModelSpec {
         let raw: RawConfig = serde_json::from_str(config)
             .map_err(|e| InferenceError::Load(format!("config.json: {e}")))?;
         let architecture = Architecture::parse(&raw.model_type)?;
+        // these switches change the math. if we just ignored them the model would still talk,
+        // only a bit wrong, and thats the hardest bug to find. so refuse to load.
         if raw.use_sliding_window {
             return Err(InferenceError::Load(
                 "config.json: use_sliding_window is not supported".to_string(),
@@ -214,6 +221,8 @@ impl ModelSpec {
             Architecture::Qwen2 => (true, false),
             Architecture::Qwen3 => (raw.attention_bias.unwrap_or(false), true),
         };
+        // eos = "im done". some checkpoints have more than one, and they are written in two
+        // different files. miss one and the model never stops.
         let mut eos_token_ids = raw.eos_token_id.map(TokenIds::into_vec).unwrap_or_default();
         if let Some(text) = generation {
             let generation: RawGenerationConfig = serde_json::from_str(text)
@@ -251,6 +260,7 @@ impl ModelSpec {
         })
     }
 
+    // we only want to know: does it fit on the gpu? so count the numbers before loading anything.
     /// Weight elements the checkpoint holds, counting a tied output projection once.
     pub fn parameter_count(&self) -> u64 {
         let h = self.hidden_size as u64;
@@ -261,6 +271,8 @@ impl ModelSpec {
         let vocab = self.vocab_size as u64;
         let bias = if self.qkv_bias { q + 2 * kv } else { 0 };
         let qk_norm = if self.qk_norm { 2 * head_dim } else { 0 };
+        // one layer: query, key + value, output, the bias, the three matrices of the mlp, two
+        // norms, and the qk norm.
         let layer = h * q + 2 * h * kv + q * h + bias + 3 * h * inner + 2 * h + qk_norm;
         let head = if self.tie_word_embeddings {
             0
@@ -286,6 +298,8 @@ fn read(path: &Path) -> Result<String, InferenceError> {
         .map_err(|e| InferenceError::Load(format!("{}: {e}", path.display())))
 }
 
+// write_slots = where do the new tokens go in the cache? context_slots = where are all the tokens
+// i can look at, old ones and new ones?
 /// One sequence's part of a forward step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepSequence {
@@ -319,6 +333,8 @@ impl StepBatch {
 pub type HiddenVisitor<'v> =
     dyn FnMut(HiddenState<'_>, Option<&Stream>) -> Result<(), InferenceError> + 'v;
 
+// why not one function "run the model"? because we want to be able to jump in between the layers,
+// thats where the hook sits. so its: begin, layer, layer, layer, ..., finish.
 /// A loaded model that a driver runs one decoder layer at a time.
 pub trait DecoderModel: Send {
     /// State carried through one forward step: hidden states and per-step bookkeeping.

@@ -1,5 +1,8 @@
 //! Generation endpoints: /api/generate, /api/model, and OpenAI-compatible /v1 routes.
 
+// two ways to answer: wait and send everything at once, or send every piece when its ready. the
+// second one is sse: the connection just stays open and we keep writing lines into it.
+
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -135,6 +138,7 @@ pub async fn openai_chat_completions(
     .into_response())
 }
 
+// openai repeats id, model and time in every single chunk. so keep them once here.
 /// Fields shared by every chunk of one streamed completion.
 struct ChunkHeader {
     id: String,
@@ -155,6 +159,10 @@ impl ChunkHeader {
     }
 }
 
+// a stream has to know where it is, so its a little state machine:
+// streaming -> (usage) -> done -> ended
+// an openai client only knows its over when it sees the text [DONE], so that one needs its own
+// step.
 enum ChunkState {
     Streaming { generation: Generation, first: bool },
     Usage(OpenAiUsage),

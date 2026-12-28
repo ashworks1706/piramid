@@ -1,5 +1,10 @@
 //! Checkpoint bookkeeping: when to flush sidecars, and clearing the WAL once they are durable.
 
+// a checkpoint is "ok, everything until here is safe". without it the wal would only grow. too
+// often -> we write to the disk all the time. too rare -> after a crash there is a lot to do
+// again. so there are three reasons to do one: enough operations, enough time, or the log is too
+// big.
+
 use super::Collection;
 use crate::storage::wal::Wal;
 use crate::storage::SidecarManager;
@@ -68,6 +73,12 @@ impl CheckpointManager {
     }
 }
 
+// the order is everything here:
+// 1. documents to the disk
+// 2. manifest and offsets to the disk
+// 3. only now remember the number and empty the wal
+// if we crash between 2 and 3, the wal is still there and we replay a bit too much, thats fine.
+// the other way around we would have thrown the diary away before the data was safe.
 pub fn checkpoint(collection: &mut Collection) -> Result<()> {
     collection.ensure_writable()?;
     let timestamp = piramid_core::clock::unix_secs()?;

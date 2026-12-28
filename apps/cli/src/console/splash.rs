@@ -106,6 +106,8 @@ impl Splash {
     }
 }
 
+// cut all frames by the same amount. if every frame were cut on its own, the logo would jump
+// around while it plays.
 /// Every frame split into rows, all the same height, cut to the rows and columns any frame uses.
 pub fn trim(frames: &[&str]) -> Vec<Vec<String>> {
     let grid: Vec<Vec<Vec<char>>> = frames

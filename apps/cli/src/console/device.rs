@@ -161,6 +161,8 @@ impl DeviceView {
         self.runs(now, |sample| sample.inference.as_ref().and_then(&read))
     }
 
+    // why several runs and not one line? if the server was gone for a minute, one line would just
+    // draw straight over it, like nothing happened. so cut it there and leave a hole.
     /// Runs of consecutive values read from each refresh, split wherever read gives None.
     fn runs(&self, now: Instant, read: impl Fn(&Sample) -> Option<f64>) -> Vec<Run> {
         let mut runs: Vec<Run> = Vec::new();
@@ -181,6 +183,8 @@ impl DeviceView {
         runs
     }
 
+    // htop shows this machine. if the server is on another one, you would look at the wrong
+    // numbers and not notice. so better say no.
     /// The executable to hand the terminal to, or why the console cannot, searching path.
     pub fn handoff(&self, monitor: Monitor, path: Option<&OsStr>) -> Result<PathBuf, String> {
         let program = monitor.program();
@@ -195,6 +199,8 @@ impl DeviceView {
     }
 }
 
+// urls can look like http://user@[::1]:6333/path, so peel it: scheme away, path away, user away,
+// brackets or port away.
 /// Whether the host of base_url is a loopback name or address.
 pub fn is_loopback(base_url: &str) -> bool {
     let rest = base_url

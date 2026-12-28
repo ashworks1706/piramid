@@ -1,5 +1,14 @@
 //! Page bookkeeping for the attention key/value cache: which slot each token lands in.
 
+// the kv cache is like a parking house. page = one row of 16 spots, slot = one spot, token = a
+// car.
+//
+// every sequence has a list of its rows (the BlockTable). they dont have to be next to each
+// other, row 3 and then row 8 is fine. so there are never small gaps that nobody can use.
+//
+// this file doesnt touch the real numbers, it only says who parks where. the backend has the
+// tensors.
+
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -20,6 +29,9 @@ pub struct KvLayout {
 }
 
 impl KvLayout {
+    // 2 (key and value) * layers * heads * head width * bytes. example: 24 layers, 2 heads, 64
+    // wide, 2 bytes -> 12288, so 12 KB for every single token. a chat with 4000 tokens is about
+    // 47 MB.
     /// Bytes one token occupies across every layer's keys and values, saturating at usize::MAX.
     pub fn bytes_per_token(&self) -> usize {
         self.checked_bytes_per_token().unwrap_or(usize::MAX)
@@ -93,6 +105,9 @@ pub struct PoolStats {
     pub prefix_lookup_tokens: u64,
 }
 
+// the parent matters. "the same 16 tokens" is not enough, what came before must be the same too,
+// because the keys and values depend on everything before them. so its a chain: page 3 knows page
+// 2, page 2 knows page 1.
 /// The content of one published prefix page: the hash of the page before it and its tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PrefixKey {
@@ -106,6 +121,10 @@ impl PrefixKey {
     }
 }
 
+// a page is always in one of three places:
+// free -> empty, take it
+// in use -> refcount says how many sequences use it
+// evictable -> nobody uses it, but the content is still good, maybe somebody comes back for it
 /// Allocates pages to sequences and shares full prefix pages between them.
 #[derive(Debug)]
 pub struct BlockAllocator {
@@ -130,6 +149,7 @@ impl BlockAllocator {
             block_size,
             prefix_sharing,
             refcounts: vec![0; total],
+            // backwards, because we take from the end. so page 0 goes out first.
             free: (0..total).rev().map(block_id).collect(),
             evictable: VecDeque::new(),
             by_hash: HashMap::new(),
@@ -170,12 +190,16 @@ impl BlockAllocator {
         }
     }
 
+    // the nice trick: 100 users have the same long system prompt. the first one calculates it, and
+    // once that one is done the others just point to the same pages and start after it.
     /// Starts a table for a prompt, sharing cached prefix pages, and returns tokens already cached.
     pub fn start_sequence(&mut self, prompt: &[u32]) -> (BlockTable, usize) {
         let mut table = BlockTable::default();
         if !self.prefix_sharing || prompt.len() < 2 {
             return (table, 0);
         }
+        // why - 1? we need at least one token to really go through the model, otherwise there are
+        // no logits and we dont know what comes next.
         let shareable = (prompt.len() - 1) / self.block_size;
         self.stats.prefix_lookup_tokens += (shareable * self.block_size) as u64;
         let mut parent = 0u64;
@@ -186,6 +210,8 @@ impl BlockAllocator {
             };
             let published = self.keys[block as usize]
                 .as_ref()
+                // two different texts can have the same hash. super rare, but then you would get
+                // the memory of somebody elses prompt. so compare the real tokens too.
                 .is_some_and(|(_, key)| key.matches(parent, chunk));
             if !published {
                 break;
@@ -200,6 +226,7 @@ impl BlockAllocator {
         (table, cached)
     }
 
+    // first check if all of them fit, then take. so its never half done.
     /// Grow a table so it can hold total_tokens, taking pages from the pool.
     pub fn reserve(
         &mut self,
@@ -282,6 +309,8 @@ impl BlockAllocator {
 
     /// Returns every page of a table to the pool; published prefix pages stay reusable until evicted.
     pub fn release(&mut self, table: BlockTable) {
+        // from the back, so the last pages land first in the line for eviction. the beginning of
+        // a prompt (the system prompt) is the part others share, so it should live the longest.
         for block in table.blocks.into_iter().rev() {
             let count = &mut self.refcounts[block as usize];
             *count = count.saturating_sub(1);

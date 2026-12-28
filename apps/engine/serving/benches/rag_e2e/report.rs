@@ -37,6 +37,8 @@ pub struct Record {
     pub output: String,
 }
 
+// why not the average? one super slow request pulls it up, and then it describes nobody. p50 =
+// how it normally feels. p95 = how bad it gets for the unlucky one in twenty.
 /// Median and 95th percentile of one latency.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Spread {

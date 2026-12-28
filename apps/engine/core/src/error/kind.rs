@@ -8,6 +8,8 @@ use super::inference::InferenceError;
 /// Result with [PiramidError] as the error.
 pub type Result<T> = std::result::Result<T, PiramidError>;
 
+// why not just write 404 here? because this crate doesnt know that http exists, and it shouldnt.
+// it only says "not found", and the server turns that into a number.
 /// What kind of failure occurred, independent of any wire protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -33,6 +35,8 @@ pub enum ErrorKind {
     Internal,
 }
 
+// every layer has its own errors, and this one is the box that all of them fit in. #[from] does
+// the packing, so a ? is enough in the code.
 /// Any error the engine returns.
 #[derive(Error, Debug)]
 pub enum PiramidError {

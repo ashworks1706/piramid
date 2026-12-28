@@ -9,6 +9,8 @@ pub struct EmbedMetrics {
     requests: AtomicU64,
     texts: AtomicU64,
     total_tokens: AtomicU64,
+    // not every provider tells us the tokens. "0 tokens" would be a lie, so count how many told
+    // us, and if its nobody we say None.
     requests_with_tokens: AtomicU64,
     total_latency_ns: AtomicU64,
 }

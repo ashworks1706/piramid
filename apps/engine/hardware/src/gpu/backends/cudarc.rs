@@ -21,6 +21,8 @@ pub struct CudaRuntime {
     modules: RwLock<Vec<HashMap<&'static str, CudaFunction>>>,
 }
 
+// primary context = the one context per gpu that every library in this process can share. candle
+// uses it too. thats why a memory address from candle also works here.
 /// Open the device at an ordinal, retaining its primary context.
 pub fn open(ordinal: usize) -> GpuResult<Device> {
     let context = CudaContext::new(ordinal).map_err(|e| unavailable(ordinal, &e))?;
@@ -36,6 +38,7 @@ pub fn open(ordinal: usize) -> GpuResult<Device> {
         ),
         total_memory_bytes: total as u64,
     };
+    // the order matters: index 0 and 1 are DEFAULT_STREAM and PER_THREAD_STREAM from stream.rs.
     let streams = vec![context.default_stream(), context.per_thread_stream()];
     Ok(Device::new(Arc::new(CudaRuntime {
         capabilities,
@@ -63,6 +66,8 @@ impl CudaRuntime {
             .ok_or_else(|| GpuError::Runtime(format!("no stream with id {id}")))
     }
 
+    // cuda remembers per cpu thread which gpu it talks to. a request can land on any thread, so
+    // say it again before every call.
     fn bind(&self) -> GpuResult<()> {
         self.context.bind_to_thread().map_err(runtime)
     }
@@ -104,6 +109,8 @@ impl DeviceRuntime for CudaRuntime {
             return Ok(());
         }
         self.bind()?;
+        // work is only queued, so maybe a kernel is still using this memory right now. wait for
+        // it, then free.
         self.synchronize()?;
         // SAFETY: the address came from allocate on this context and every stream is done with it.
         unsafe { result::free_sync(allocation.ptr) }.map_err(runtime)

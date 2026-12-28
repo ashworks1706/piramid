@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Check that a fresh clone has everything it needs. Run with just doctor.
+# no -e here! we want to see everything thats missing in one go, and not stop at the first thing.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 

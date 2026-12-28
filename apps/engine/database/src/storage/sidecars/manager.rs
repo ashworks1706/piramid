@@ -31,6 +31,8 @@ impl<'a> SidecarManager<'a> {
         Self { base }
     }
 
+    // keep this list complete. deleting a collection goes through it, so a file that is missing
+    // here stays on the disk forever.
     /// Every suffix this type appends to a base path, including the index sidecar from Piramid 0.2.
     pub const SUFFIXES: [&'static str; 9] = [
         ".wal.db",

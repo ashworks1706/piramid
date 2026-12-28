@@ -1,5 +1,10 @@
 //! Renders /api/metrics JSON into the Prometheus text exposition format.
 
+// same numbers as /api/metrics, only written in the text format prometheus wants. it comes by
+// every few seconds and picks them up, we never send anything ourselves.
+//
+// gauge = can go up and down, like a thermometer. counter = only goes up, like the km in a car.
+
 use piramid_core::observability::prometheus::{MetricType, Registry};
 
 use crate::services::api::{
@@ -133,6 +138,7 @@ pub fn render(metrics: &MetricsResponse) -> String {
     registry.render()
 }
 
+// leave it out and dont write 0. a 0 looks like "nothing to do", but the truth is "no idea".
 /// Write the host readings, leaving out each one the server could not measure.
 pub fn render_host(registry: &mut Registry, host: &HostMetricsResponse) {
     registry.optional_metric(

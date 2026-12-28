@@ -19,6 +19,9 @@ pub struct WalConfig {
     /// Rotate once the log passes this many bytes.
     pub max_log_size: usize,
 
+    // the trade: on = you lose nothing even when the power goes out, but every write waits for
+    // the disk. off = much faster, and a power cut can cost the last moments. a normal crash of
+    // the program is fine both ways.
     /// Call fsync on every write.
     pub sync_on_write: bool,
 }

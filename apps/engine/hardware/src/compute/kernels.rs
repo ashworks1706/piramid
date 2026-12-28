@@ -3,6 +3,12 @@
 use crate::compute::error::{ComputeError, ComputeResult};
 use crate::compute::mode::ExecutionMode;
 
+// why does the batch version take one flat &[f32] and not a list of vectors? think of 1000
+// vectors with 768 numbers each. as Vec<Vec<f32>> they sit in 1000 different places in memory,
+// and for the gpu we would have to collect them all first. flat, its one block -> one copy. row 5
+// is just the numbers from 5 * 768 to 6 * 768.
+//
+// and out comes from the caller, so the same buffer can be used again for the next query.
 /// Distance and similarity kernels for one execution strategy.
 pub trait DistanceKernels: Send + Sync {
     /// The execution mode this strategy serves.
@@ -66,6 +72,8 @@ pub fn check_pair_shape(a: &[f32], b: &[f32]) -> ComputeResult<()> {
     }
 }
 
+// check it once at the door. after that the loops can trust the sizes, and on the gpu that really
+// matters, because there a wrong size doesnt panic nicely, it reads somebody elses memory.
 /// Validate the slab and out shape shared by every batch kernel; returns the row count.
 pub fn check_batch_shape(
     query: &[f32],

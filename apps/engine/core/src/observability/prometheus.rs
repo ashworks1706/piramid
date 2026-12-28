@@ -20,6 +20,7 @@ impl MetricType {
     }
 }
 
+// the format is just text lines, so a String and a few writeln are enough, no library needed.
 /// Accumulates metrics and renders them in the Prometheus text format.
 #[derive(Debug, Default)]
 pub struct Registry {
@@ -59,6 +60,7 @@ impl Registry {
         kind: MetricType,
         samples: impl IntoIterator<Item = (Vec<(&'a str, String)>, f64)>,
     ) {
+        // no samples -> no header either. so the header waits for the first sample.
         let mut wrote_header = false;
         for (labels, value) in samples {
             if !wrote_header {

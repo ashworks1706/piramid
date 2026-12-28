@@ -13,6 +13,7 @@ struct CachedEmbedding {
     model: String,
 }
 
+// LRU = when its full, throw out what nobody asked for the longest time.
 /// An [Embedder] that answers repeated text from a bounded least-recently-used cache.
 pub struct CachedEmbedder<E: Embedder> {
     inner: E,
@@ -44,6 +45,9 @@ impl<E: Embedder> Embedder for CachedEmbedder<E> {
             }
         }
 
+        // the lock is not held here, thats why there are two { } blocks. if we kept it while
+        // waiting for the network, everybody else would wait too. the price: two people asking
+        // for the same new text at the same time both pay for it. thats ok.
         let response = self.inner.embed(text).await?;
 
         {

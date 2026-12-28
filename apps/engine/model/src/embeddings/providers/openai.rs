@@ -19,6 +19,7 @@ pub struct OpenAIEmbedder {
 }
 
 impl OpenAIEmbedder {
+    // our three fields go in last, so they win.
     /// The JSON body for one text: the configured options, then the fields the provider sets.
     pub fn request_body(&self, text: &str) -> serde_json::Map<String, serde_json::Value> {
         let mut request = self.options.clone();
@@ -110,6 +111,8 @@ impl Embedder for OpenAIEmbedder {
     }
 }
 
+// this decides if we try again. 400 -> the text itself is the problem, dont. 429 -> too fast,
+// wait and try again.
 /// The error for a response with a failure status and its body.
 pub fn status_error(status: reqwest::StatusCode, body: String) -> EmbeddingError {
     match status.as_u16() {

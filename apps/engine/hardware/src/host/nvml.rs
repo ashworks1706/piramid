@@ -1,5 +1,8 @@
 //! GPU readings from the NVIDIA Management Library, loaded from the driver at runtime.
 
+// nvml is what nvidia-smi uses too. its loaded while running and not when building, so the same
+// binary also starts on a machine without any nvidia driver.
+
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 use nvml_wrapper::{Device, Nvml};
 
@@ -54,6 +57,8 @@ fn unmeasured(index: u32) -> GpuReading {
     }
 }
 
+// some cards dont tell everything. so every value is asked alone, and one missing temperature
+// doesnt cost us the rest.
 /// Reads one device, leaving out each field the driver does not report.
 fn read(index: u32, device: &Device<'_>) -> GpuReading {
     let memory = device.memory_info().ok();

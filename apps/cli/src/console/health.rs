@@ -1,5 +1,7 @@
 //! Periodic probes of the server and the website.
 
+// knock on the door every few seconds. two questions: "are you alive?" and "can you work?"
+
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::console::client::root_cause;

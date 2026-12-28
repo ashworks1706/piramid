@@ -1,5 +1,14 @@
 //! CUDA strategy: uploads query and candidates, runs the kernels on device, downloads the scores.
 
+// the gpu has its own memory and cant see ours. so every call is a small trip:
+// 1. reserve the bytes in the budget
+// 2. copy query and rows over
+// 3. run the kernel
+// 4. copy the scores back
+//
+// steps 2 and 4 are the price. so its worth it for many rows, for one pair its a lot of travel
+// for very little math.
+
 use std::sync::OnceLock;
 
 use crate::compute::error::{ComputeError, ComputeResult};
@@ -18,6 +27,8 @@ struct State {
     budget: DeviceBudget,
 }
 
+// compiling the kernels takes time and we need the device only once. so it happens at startup and
+// then it just sits here.
 static STATE: OnceLock<State> = OnceLock::new();
 
 /// Serve the gpu mode from a manager's device and first stream, compiled at block_size threads.
@@ -78,6 +89,8 @@ fn run(
     }
     let state = state()?;
     let bytes = ((query.len() + candidates.len() + rows) * std::mem::size_of::<f32>()) as u64;
+    // the name starts with _ because we never use it, we only hold it. when the function ends its
+    // dropped, and the bytes go back to the budget, also when something fails in the middle.
     let _held = state
         .budget
         .reserve(MemoryPool::Vectors, bytes)
@@ -107,6 +120,7 @@ fn run(
     out_gpu.copy_to_host(out, stream).map_err(failed)
 }
 
+// one pair is just a batch with one row.
 fn pair(kind: Kind, a: &[f32], b: &[f32]) -> ComputeResult<f32> {
     check_pair_shape(a, b)?;
     let mut out = [0.0f32];

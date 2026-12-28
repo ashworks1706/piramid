@@ -1,5 +1,11 @@
 //! The forward-pass driver: runs a [DecoderModel] over a step batch and calls the retrieval hook.
 
+// one step through the model:
+// 1. tokens become vectors
+// 2. layer 1, layer 2, ... each one changes the vectors a bit
+// 3. the last vector becomes a score for every word
+// and at a few places on the way we ask the hook "do you want to do something here?"
+
 use std::sync::Arc;
 
 use piramid_core::error::InferenceError;
@@ -96,6 +102,8 @@ impl<M: DecoderModel> Driver<M> {
         progress: &SequenceProgress<'_>,
         point: RetrievalPoint,
     ) -> Result<(), InferenceError> {
+        // the hook that does nothing always says no, so a normal generation only pays for this
+        // one question.
         if !self.hook.wants(point) {
             return Ok(());
         }

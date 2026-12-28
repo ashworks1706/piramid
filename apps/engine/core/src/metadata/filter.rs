@@ -2,6 +2,7 @@
 
 use crate::metadata::value::{Metadata, MetadataValue};
 
+// its always AND. year > 2020 and type = pdf.
 /// A set of conditions a document's metadata must all satisfy.
 #[derive(Debug, Clone)]
 pub struct Filter {
@@ -21,6 +22,7 @@ impl Filter {
         self
     }
 
+    // a document with no "language" field is also "not german", so it counts. easy to forget.
     /// Add a condition that field does not equal value, satisfied when field is absent.
     pub fn ne(mut self, field: &str, value: impl Into<MetadataValue>) -> Self {
         self.conditions
@@ -129,6 +131,8 @@ impl FilterCondition {
     }
 }
 
+// 5 and 5.0 should be the same thing when you compare sizes. text has no "greater than" here, so
+// its just no match.
 /// Compare two metadata values numerically, coercing integers to floats.
 fn compare_values<F>(actual: Option<&MetadataValue>, expected: &MetadataValue, cmp: F) -> bool
 where

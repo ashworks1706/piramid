@@ -1,4 +1,8 @@
 //! Endpoint handlers, one module per resource.
+
+// very thin on purpose: take the request apart, call one service, wrap the answer. if there is an
+// if in here that isnt about http, its in the wrong place.
+
 pub mod collections;
 pub mod config;
 pub mod embeddings;

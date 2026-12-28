@@ -4,6 +4,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::host::reading::{GpuReading, HostReading};
 
+// cpu use is always "between two moments". with only one look there is nothing to compare, so the
+// first reading has no cpu number. better no number than a wrong 0%.
 /// Reads host processor and memory use; the first sample carries no processor fields.
 #[derive(Debug)]
 pub struct HostSampler {
@@ -78,6 +80,8 @@ impl Default for HostSampler {
     }
 }
 
+// the os says 400% when we use 4 cores fully. on a machine with 8 cores thats 50% of the machine,
+// and thats the number people understand.
 /// Converts a percentage of one logical CPU into a percentage of all of them.
 pub fn share_of_host(percent_of_one_cpu: f32, cpus: usize) -> f32 {
     percent_of_one_cpu / cpus as f32

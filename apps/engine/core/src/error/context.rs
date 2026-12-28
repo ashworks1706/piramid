@@ -2,6 +2,8 @@
 
 use super::Result;
 
+// "No such file or directory" -> which file?? with this its "opening docs.db: No such file or
+// directory".
 /// Attach a message to an error or to a None.
 pub trait ErrorContext<T> {
     /// Convert to a [Result], prefixing any error with msg.

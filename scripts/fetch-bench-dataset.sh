@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 URL="http://curtis.ml.cmu.edu/datasets/hotpot/hotpot_dev_distractor_v1.json"
+# the download is plain http, so somebody in between could change the file. the hash is how we
+# notice.
 # All-zero placeholder; the check fails until it holds the sha256 of hotpot_dev_distractor_v1.json.
 EXPECTED_SHA256="0000000000000000000000000000000000000000000000000000000000000000"
 
@@ -19,6 +21,8 @@ command -v sha256sum >/dev/null || { echo "sha256sum not found" >&2; exit 1; }
 mkdir -p "$(dirname "$cache")" "$(dirname "$out")"
 if [ ! -f "$cache" ]; then
   echo "downloading $URL"
+  # download to .partial first and rename at the end. if the internet dies in the middle, there is
+  # no half file that looks finished.
   curl --fail --location --silent --show-error --output "$cache.partial" "$URL"
   mv "$cache.partial" "$cache"
 fi

@@ -37,6 +37,8 @@ pub struct StartupConfig {
 impl Default for StartupConfig {
     fn default() -> Self {
         StartupConfig {
+            // 127.0.0.1 = only this machine can reach it. if you want it open to the network you
+            // have to say it yourself.
             bind: "127.0.0.1:6333".to_string(),
             data_dir: "./data".to_string(),
             threads: None,

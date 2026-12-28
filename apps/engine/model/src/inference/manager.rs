@@ -1,5 +1,8 @@
 //! Loads a model from configuration, runs its engine thread, and hands out streamed generations.
 
+// the front desk of the engine. outside is async code with many requests, inside is one normal
+// thread that does math. between them only channels.
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -115,6 +118,8 @@ pub struct ModelInfo {
 }
 
 impl InferenceManager {
+    // the order here: read the small json files first, check everything, and only then load the
+    // many gigabytes. so a wrong setting fails in a second and not after two minutes.
     /// Load the model configuration names and start its engine thread.
     pub fn load(
         config: &InferenceConfig,
@@ -212,6 +217,8 @@ impl InferenceManager {
             .map_err(|_| InferenceError::Stopped("the inference engine has stopped".to_string()))?;
         let id = admitted.await.map_err(|_| {
             InferenceError::Stopped("the inference engine has stopped".to_string())
+            // two question marks, two different problems. first: the thread is dead and never
+            // answered. second: it answered, and the answer is no.
         })??;
         Ok(Generation {
             id,
@@ -241,6 +248,8 @@ impl InferenceManager {
     }
 }
 
+// if the manager goes away, the thread has to go too. otherwise it would sit there forever with
+// the gpu memory in its hands.
 impl Drop for InferenceManager {
     fn drop(&mut self) {
         self.shutdown();

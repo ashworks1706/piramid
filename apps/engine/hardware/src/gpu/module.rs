@@ -5,6 +5,9 @@ use crate::gpu::device::Device;
 use crate::gpu::error::{GpuError, GpuResult};
 use crate::gpu::stream::Stream;
 
+// cuda words: a thread does one row, a block is a group of threads, the grid is all the blocks.
+// so 1000 rows with block 256 -> 4 blocks = 1024 threads, and the last 24 see that there is no
+// row for them and stop.
 /// Grid and block geometry for a single kernel launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchConfig {

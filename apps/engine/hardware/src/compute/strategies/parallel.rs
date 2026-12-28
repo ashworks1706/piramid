@@ -1,5 +1,8 @@
 //! Rayon-parallel CPU strategy: batch rows fanned across cores and scored by the SIMD kernels.
 
+// simd on all cores. one row doesnt care about another row, so there is nothing to share and
+// nothing to lock, every thread just takes some rows.
+
 use rayon::prelude::*;
 
 use crate::compute::error::ComputeResult;
@@ -11,6 +14,9 @@ use crate::compute::strategies::simd;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ParallelStrategy;
 
+// why a minimum? giving work to a thread also costs something. for 10 small rows the handing out
+// takes longer than the math. so a task gets at least 32768 numbers, for 768 wide vectors thats
+// about 42 rows.
 /// Fewest floats a batch task scores.
 const MIN_TASK_FLOATS: usize = 1 << 15;
 

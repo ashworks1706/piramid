@@ -1,5 +1,8 @@
 //! What a generation streams back to its caller.
 
+// the caller doesnt wait for the whole answer, it gets a little event for every token. thats why
+// chat text shows up word by word.
+
 use std::time::Duration;
 
 use piramid_core::error::InferenceError;
@@ -45,6 +48,8 @@ pub enum GenerationEvent {
     Token {
         /// The token id.
         token: u32,
+        // why can it be empty? sometimes one emoji is made of 3 tokens, then the first two have
+        // nothing to show yet.
         /// Text released by this token.
         text: String,
     },

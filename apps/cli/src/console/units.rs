@@ -1,5 +1,8 @@
 //! The catalog: every unit the repo can run, in sidebar order.
 
+// just a list. the work itself is in the justfile, so the console and your terminal always do
+// exactly the same thing.
+
 use crate::console::types::{Group, Unit};
 
 /// Everything the console knows how to run, with the serve unit at server_url.

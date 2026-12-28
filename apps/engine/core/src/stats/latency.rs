@@ -84,6 +84,8 @@ impl LatencyTracker {
         let current = avg.load(Ordering::Relaxed);
         let cnt = count.load(Ordering::Relaxed);
 
+        // the new average is 4 parts old and 1 part new. so if it gets slow now, you see it after
+        // a few requests. a normal average over a million requests would barely move.
         // A plain mean for the first five samples, then an exponential moving average.
         if cnt <= 5 {
             let new_avg = ((current * (cnt - 1)) + new_value) / cnt;

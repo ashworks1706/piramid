@@ -1,5 +1,8 @@
 """The HTTP client for a Piramid server."""
 
+# nothing smart in here, and thats good. every method is one http request, the server does the
+# work.
+
 from __future__ import annotations
 
 import json
@@ -42,6 +45,8 @@ class Piramid:
         timeout: Optional[float] = 120.0,
         http: Optional[httpx.Client] = None,
     ) -> None:
+        # is not None and not just "or": api_key="" means "no key please", even if there is one in
+        # the environment.
         key = api_key if api_key is not None else os.environ.get("PIRAMID_API_KEY")
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         self._http = http or httpx.Client(
@@ -232,6 +237,11 @@ class Piramid:
             if not response.is_success:
                 response.read()
                 raise PiramidError.from_response(response)
+            # the server sends lines like this:
+            # event: token
+            # data: {"text": "hi"}
+            # (empty line)
+            # so collect until the empty line comes, then one event is complete.
             event = "message"
             data: List[str] = []
             for line in response.iter_lines():
@@ -242,6 +252,9 @@ class Piramid:
                 elif line == "" and data:
                     payload = json.loads("\n".join(data))
                     if event == "error":
+                        # when the stream starts the status 200 is already sent, we cant take it
+                        # back. so an error in the middle comes as an event, and we turn it into
+                        # an exception here.
                         raise PiramidError(payload.get("error", "generation failed"), 500)
                     yield {"event": event, "data": payload}
                     event, data = "message", []
@@ -263,6 +276,8 @@ class Piramid:
 
 def _seg(value: str) -> str:
     """A path segment with reserved characters escaped."""
+    # a collection called "a/b" would become two parts of the path and hit a completely different
+    # route. so the slash gets escaped.
     return httpx.URL("/" + value).raw_path.decode()[1:].replace("/", "%2F")
 
 
@@ -275,6 +290,7 @@ def _generate_body(
     sampling: Mapping[str, Any],
     stream: bool,
 ) -> Dict[str, Any]:
+    # both missing or both there -> both sides are the same -> wrong. exactly one is what we want.
     if (messages is None) == (prompt is None):
         raise ValueError("give exactly one of messages or prompt")
     body: Dict[str, Any] = {"stream": stream, **sampling}

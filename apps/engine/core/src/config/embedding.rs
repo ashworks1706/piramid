@@ -46,6 +46,9 @@ pub struct EmbeddingConfig {
     pub timeout: Option<u64>,
 }
 
+// embedding = text goes in, a list of numbers comes out, and similar texts get similar numbers.
+// three places to get it from: a server that speaks the openai format, ollama, or a model that we
+// run ourselves right here.
 /// The embedding providers a configuration can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -165,6 +168,7 @@ impl EmbeddingConfig {
     }
 }
 
+// same text, same model -> same numbers. so dont pay for it twice.
 /// Cache of embeddings keyed by input text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]

@@ -1,5 +1,8 @@
 //! Console state and the key map. Drawing is in ui; processes are in runner.
 
+// the brain of the console. it only changes state and never draws and never waits: event in,
+// state changes, done. thats why you can test it without a terminal.
+
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::time::Instant;
@@ -32,8 +35,12 @@ pub struct UnitState {
     pub follow: bool,
     /// When it was last started here.
     pub started_at: Option<Instant>,
+    // why not stop and start right away? the old one still has the port for a moment, and the new
+    // one would crash with "address already in use". so remember it, and start when the exit
+    // event comes.
     /// Start again once the current instance has exited.
     restart_pending: bool,
+    // a killed process looks the same as a crashed one. this is how we tell them apart.
     /// The console asked it to stop, and the exit that follows is not a failure.
     stopping: bool,
 }
@@ -213,6 +220,7 @@ impl App {
         }
     }
 
+    // no code at all = it was killed by a signal, it didnt end by itself.
     fn exited(&mut self, unit: &str, code: Option<i32>) {
         self.runner.forget(unit);
         let (note, restart_id) = {
@@ -349,6 +357,8 @@ impl App {
 
     fn key_units(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // gg like in vim: the first g is only remembered. take() also forgets it, so g then j
+        // then g is not gg.
         let chord = self.pending_key.take() == Some('g');
         match key.code {
             KeyCode::Esc => self.notice = None,
@@ -418,6 +428,8 @@ impl App {
                 let state = self.current_mut();
                 let max_top = state.logs.len().saturating_sub(rows);
                 state.scroll = (state.scroll + n).min(max_top);
+                // scrolled down to the end? then stick to the end again, like tail -f. go up and
+                // it stops moving, so you can read.
                 state.follow = state.scroll >= max_top;
             }
         }
@@ -623,6 +635,7 @@ impl App {
         }
     }
 
+    // so everything in the justfile works, also the things nobody put in the list.
     /// Runs any recipe the catalog does not list, as a task of its own.
     fn run_adhoc(&mut self, args: &[String]) {
         if args.is_empty() {
@@ -675,6 +688,7 @@ pub fn parse_command(text: &str) -> Command {
         "start" | "stop" | "restart" => Command::Unknown(format!("{head} needs a unit name")),
         "help" => Command::Help,
         "clear" => Command::Clear,
+        // not one of our words? then its probably a just recipe.
         _ => Command::Just(std::iter::once(head.to_owned()).chain(rest).collect()),
     }
 }

@@ -11,6 +11,8 @@ use tracing_subscriber::{EnvFilter, Layer};
 
 pub use crate::config::{LogLevel, LoggingConfig, OtlpConfig, TelemetryConfig};
 
+// traces are sent in batches in the background. without this guard the program ends and the last
+// batch, which is usually the interesting one, never leaves.
 /// Holds exporters alive; dropping this flushes pending telemetry.
 #[must_use = "dropping the guard shuts down telemetry export"]
 pub struct ObservabilityGuard {
@@ -39,6 +41,7 @@ pub fn install(
     logging: LoggingConfig,
     telemetry: &TelemetryConfig,
 ) -> crate::error::Result<Option<ObservabilityGuard>> {
+    // there can only be one global subscriber, a second one would panic.
     static INSTALLED: OnceLock<()> = OnceLock::new();
     if INSTALLED.set(()).is_err() {
         return Ok(None);

@@ -16,6 +16,8 @@ pub(crate) fn target(collection: &Collection) -> SearchTarget<'_> {
     }
 }
 
+// we could just calculate it, the math would work. but then hits from a dot search look like
+// cosine scores and nobody notices.
 /// Refuse a metric other than the one the collection was created with.
 fn ensure_collection_metric(collection: &Collection, requested: Metric) -> Result<()> {
     let metric = collection.metric();

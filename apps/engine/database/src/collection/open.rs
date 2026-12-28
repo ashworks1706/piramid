@@ -23,6 +23,12 @@ use crate::storage::SidecarManager;
 use piramid_core::error::{Result, StorageError};
 use piramid_core::Document;
 
+// opening is also the repair. we never know how it ended last time, so always the same order:
+// 1. half finished compaction? finish it or throw it away
+// 2. read where the documents are
+// 3. load the vectors into memory
+// 4. read the diary (wal) and do again what isnt saved yet
+// 5. checkpoint, so we dont have to do it a second time
 /// Opens the collection at path, finishing an interrupted compaction and replaying the WAL.
 pub fn open(path: &str, options: CollectionOpenOptions) -> Result<Collection> {
     let config = options.config;
@@ -43,6 +49,8 @@ pub fn open(path: &str, options: CollectionOpenOptions) -> Result<Collection> {
     super::compact::recover(path)?;
     let offsets = sidecars.load_offsets()?;
 
+    // documents but no manifest = something is really wrong. we could guess the metric, but a
+    // wrong guess gives wrong results forever. so stop here.
     let created = stored_manifest.is_none();
     let manifest = match stored_manifest {
         Some(mut manifest) => {

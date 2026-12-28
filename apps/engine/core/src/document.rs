@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::metadata::Metadata;
 
+// the vector is for finding it, the text is for reading it, the metadata is for filtering it.
 /// A stored record: a vector, the text it was made from, and its metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Document {

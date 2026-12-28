@@ -75,6 +75,7 @@ pub fn delete_collection(
     state: &SharedState,
     collection: String,
 ) -> Result<DeleteCollectionResponse> {
+    // otherwise you would be stuck: disk is full, and the only thing that helps is not allowed.
     // Deleting is allowed while low disk space has writes disabled.
     state.ensure_available()?;
     state.collection_manager.delete(&collection)?;
