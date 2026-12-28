@@ -6,7 +6,6 @@
 )]
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use piramid::console::app::parse_command;
 use piramid::console::logs::{LogBuffer, LogWriter};
 use piramid::console::runner::sanitize_line;
@@ -331,7 +330,7 @@ fn an_unreachable_server_is_reported_rather_than_left_blank() {
     use piramid::console::client::ClientError;
 
     let mut app = console();
-    app.collections.snapshot(Err(ClientError::Unreachable(
+    app.collections.apply_snapshot(Err(ClientError::Unreachable(
         "/api/metrics".into(),
         "Connection refused".into(),
     )));
@@ -471,33 +470,28 @@ fn cpu_reading(cpu: Option<f32>) -> piramid::console::client::HostMetrics {
 
 #[test]
 fn an_absent_reading_is_a_gap_in_the_graph_and_never_zero() {
-    use piramid::console::device::DeviceView;
     use std::time::{Duration, Instant};
+
+    use piramid::console::device::{DeviceView, Sample};
 
     let start = Instant::now();
     let mut view = DeviceView::new("http://localhost:6333");
-    view.record(start, Some(cpu_reading(Some(10.0))), Vec::new(), None, None);
-    view.record(
-        start + Duration::from_secs(1),
-        Some(cpu_reading(Some(20.0))),
-        Vec::new(),
-        None,
-        None,
-    );
-    view.record(
-        start + Duration::from_secs(2),
-        Some(cpu_reading(None)),
-        Vec::new(),
-        None,
-        None,
-    );
-    view.record(
-        start + Duration::from_secs(3),
-        Some(cpu_reading(Some(30.0))),
-        Vec::new(),
-        None,
-        None,
-    );
+    view.record(Sample {
+        host: Some(cpu_reading(Some(10.0))),
+        ..Sample::unmeasured(start)
+    });
+    view.record(Sample {
+        host: Some(cpu_reading(Some(20.0))),
+        ..Sample::unmeasured(start + Duration::from_secs(1))
+    });
+    view.record(Sample {
+        host: Some(cpu_reading(None)),
+        ..Sample::unmeasured(start + Duration::from_secs(2))
+    });
+    view.record(Sample {
+        host: Some(cpu_reading(Some(30.0))),
+        ..Sample::unmeasured(start + Duration::from_secs(3))
+    });
 
     let now = start + Duration::from_secs(3);
     let runs = view.series(now, |h| h.cpu_percent.map(f64::from));
@@ -524,23 +518,30 @@ fn busy_reading(index: u32, busy: Option<f32>) -> piramid::console::client::GpuM
 
 #[test]
 fn an_absent_gpu_reading_is_a_gap_in_the_graph_and_never_zero() {
-    use piramid::console::device::DeviceView;
     use std::time::{Duration, Instant};
+
+    use piramid::console::device::{DeviceView, Sample};
 
     let start = Instant::now();
     let at = |secs| start + Duration::from_secs(secs);
     let mut view = DeviceView::new("http://localhost:6333");
-    view.record(at(0), None, vec![busy_reading(0, Some(10.0))], None, None);
-    view.record(at(1), None, vec![busy_reading(0, None)], None, None);
-    view.record(at(2), None, vec![busy_reading(0, Some(20.0))], None, None);
-    view.record(at(3), None, Vec::new(), None, None);
-    view.record(
-        at(4),
-        None,
-        vec![busy_reading(1, Some(90.0)), busy_reading(0, Some(30.0))],
-        None,
-        None,
-    );
+    view.record(Sample {
+        gpus: vec![busy_reading(0, Some(10.0))],
+        ..Sample::unmeasured(at(0))
+    });
+    view.record(Sample {
+        gpus: vec![busy_reading(0, None)],
+        ..Sample::unmeasured(at(1))
+    });
+    view.record(Sample {
+        gpus: vec![busy_reading(0, Some(20.0))],
+        ..Sample::unmeasured(at(2))
+    });
+    view.record(Sample::unmeasured(at(3)));
+    view.record(Sample {
+        gpus: vec![busy_reading(1, Some(90.0)), busy_reading(0, Some(30.0))],
+        ..Sample::unmeasured(at(4))
+    });
 
     let now = at(4);
     assert_eq!(
@@ -635,34 +636,26 @@ fn generation_reading(
 
 #[test]
 fn an_absent_generation_average_is_a_gap_in_the_graph_and_never_zero() {
-    use piramid::console::device::DeviceView;
     use std::time::{Duration, Instant};
+
+    use piramid::console::device::{DeviceView, Sample};
 
     let start = Instant::now();
     let at = |secs| start + Duration::from_secs(secs);
     let mut view = DeviceView::new("http://localhost:6333");
-    view.record(
-        at(0),
-        None,
-        Vec::new(),
-        None,
-        Some(generation_reading(None, None)),
-    );
-    view.record(
-        at(1),
-        None,
-        Vec::new(),
-        None,
-        Some(generation_reading(Some(40.0), Some(120.0))),
-    );
-    view.record(at(2), None, Vec::new(), None, None);
-    view.record(
-        at(3),
-        None,
-        Vec::new(),
-        None,
-        Some(generation_reading(Some(50.0), None)),
-    );
+    view.record(Sample {
+        inference: Some(generation_reading(None, None)),
+        ..Sample::unmeasured(at(0))
+    });
+    view.record(Sample {
+        inference: Some(generation_reading(Some(40.0), Some(120.0))),
+        ..Sample::unmeasured(at(1))
+    });
+    view.record(Sample::unmeasured(at(2)));
+    view.record(Sample {
+        inference: Some(generation_reading(Some(50.0), None)),
+        ..Sample::unmeasured(at(3))
+    });
 
     let now = at(3);
     assert_eq!(
@@ -1133,7 +1126,7 @@ fn collections_messages_reach_the_status_bar() {
     app.handle(press('y'));
     assert_eq!(
         app.pending_action,
-        Some(piramid::console::collections::Pending::Compact(
+        Some(piramid::console::collections::PendingAction::Compact(
             "docs".into()
         ))
     );

@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::client::{GpuBudget, GpuMetrics, HostMetrics, InferenceMetrics};
+use super::client::{GpuBudget, GpuMetrics, HostMetrics, InferenceMetrics, Metrics};
 
 /// How many refreshes the graphs keep.
 const HISTORY: usize = 240;
@@ -27,6 +27,35 @@ pub struct Sample {
     pub budget: Option<GpuBudget>,
     /// Generation readings. None for a refresh that failed or a server with no model loaded.
     pub inference: Option<InferenceMetrics>,
+}
+
+impl Sample {
+    /// A refresh that brought nothing.
+    pub fn unmeasured(at: Instant) -> Self {
+        Self {
+            at,
+            host: None,
+            gpus: Vec::new(),
+            budget: None,
+            inference: None,
+        }
+    }
+
+    /// The machine readings in a metrics response.
+    pub fn from_metrics(at: Instant, metrics: &Metrics) -> Self {
+        Self {
+            at,
+            host: Some(metrics.host),
+            gpus: metrics.gpus.clone(),
+            budget: metrics.gpu_budget.clone(),
+            inference: metrics.inference.clone(),
+        }
+    }
+
+    /// The readings of the GPU at index, if it was measured.
+    fn gpu(&self, index: u32) -> Option<&GpuMetrics> {
+        self.gpus.iter().find(|gpu| gpu.index == index)
+    }
 }
 
 /// A process monitor the terminal can be handed to.
@@ -73,24 +102,11 @@ impl DeviceView {
     }
 
     /// Appends one refresh, dropping the oldest once the history is full.
-    pub fn record(
-        &mut self,
-        at: Instant,
-        host: Option<HostMetrics>,
-        gpus: Vec<GpuMetrics>,
-        budget: Option<GpuBudget>,
-        inference: Option<InferenceMetrics>,
-    ) {
+    pub fn record(&mut self, sample: Sample) {
         if self.samples.len() == HISTORY {
             self.samples.pop_front();
         }
-        self.samples.push_back(Sample {
-            at,
-            host,
-            gpus,
-            budget,
-            inference,
-        });
+        self.samples.push_back(sample);
     }
 
     /// The readings of the newest refresh, if it has any.
@@ -100,9 +116,7 @@ impl DeviceView {
 
     /// The readings of the GPU at index in the newest refresh, if it has any.
     pub fn latest_gpu(&self, index: u32) -> Option<&GpuMetrics> {
-        self.samples
-            .back()
-            .and_then(|sample| sample.gpus.iter().find(|gpu| gpu.index == index))
+        self.samples.back().and_then(|sample| sample.gpu(index))
     }
 
     /// The device memory budget of the newest refresh, if it has one.
@@ -143,13 +157,7 @@ impl DeviceView {
         index: u32,
         read: impl Fn(&GpuMetrics) -> Option<f64>,
     ) -> Vec<Run> {
-        self.runs(now, |sample| {
-            sample
-                .gpus
-                .iter()
-                .find(|gpu| gpu.index == index)
-                .and_then(&read)
-        })
+        self.runs(now, |sample| sample.gpu(index).and_then(&read))
     }
 
     /// Runs of consecutive generation readings as points of seconds before now against value.
@@ -166,20 +174,19 @@ impl DeviceView {
     /// Runs of consecutive values read from each refresh, split wherever read gives None.
     fn runs(&self, now: Instant, read: impl Fn(&Sample) -> Option<f64>) -> Vec<Run> {
         let mut runs: Vec<Run> = Vec::new();
-        let mut open = false;
+        let mut current_run: Run = Vec::new();
         for sample in &self.samples {
             match read(sample) {
                 Some(value) => {
-                    let x = -now.saturating_duration_since(sample.at).as_secs_f64();
-                    match runs.last_mut().filter(|_| open) {
-                        Some(run) => run.push((x, value)),
-                        None => runs.push(vec![(x, value)]),
-                    }
-                    open = true;
+                    let age_secs = now.saturating_duration_since(sample.at).as_secs_f64();
+                    current_run.push((-age_secs, value));
                 }
-                None => open = false,
+                None => runs.push(std::mem::take(&mut current_run)),
             }
         }
+        runs.push(current_run);
+        // two holes in a row leave an empty run between them.
+        runs.retain(|run| !run.is_empty());
         runs
     }
 
@@ -203,10 +210,13 @@ impl DeviceView {
 // brackets or port away.
 /// Whether the host of base_url is a loopback name or address.
 pub fn is_loopback(base_url: &str) -> bool {
-    let rest = base_url
+    let after_scheme = base_url
         .split_once("://")
-        .map_or(base_url, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        .map_or(base_url, |(_, after_scheme)| after_scheme);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
     let host_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
@@ -231,7 +241,7 @@ pub fn find_program(program: &str, path: Option<&OsStr>) -> Option<PathBuf> {
 fn is_executable(candidate: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(candidate)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]

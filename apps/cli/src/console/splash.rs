@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
+use super::ui::theme::{ACCENT, DIM};
 use crate::animation::CLI_FRAMES;
 
 /// Time each frame is shown, the pace piramid serve plays the same frames at.
@@ -19,8 +20,8 @@ pub const HOLD: Duration = Duration::from_millis(600);
 /// The line under the logo.
 pub const TAGLINE: &str = "inference engine for RAG";
 
-const ACCENT: Color = Color::Cyan;
-const DIM: Color = Color::DarkGray;
+/// Rows the tagline takes, with the blank row above it.
+const TAGLINE_ROWS: u16 = 2;
 
 /// The animation frames, trimmed to the rows and columns any frame uses.
 pub struct Splash {
@@ -70,7 +71,7 @@ impl Splash {
 
     /// Whether the logo and its tagline fit in the area.
     pub fn fits(&self, area: Rect) -> bool {
-        !self.is_empty() && area.width >= self.width && area.height >= self.height + 2
+        !self.is_empty() && area.width >= self.width && area.height >= self.height + TAGLINE_ROWS
     }
 
     /// Draws one frame centred in the frame's area; the last frame carries the tagline.
@@ -78,7 +79,6 @@ impl Splash {
         let Some(rows) = self.frames.get(index.min(self.len().saturating_sub(1))) else {
             return;
         };
-        let settled = index + 1 >= self.len();
         let [logo, _, tagline] = Layout::vertical([
             Constraint::Length(self.height),
             Constraint::Length(1),
@@ -95,7 +95,8 @@ impl Splash {
                 .collect::<Vec<_>>(),
         );
         frame.render_widget(Paragraph::new(text).style(Style::new().fg(ACCENT)), logo);
-        if settled {
+        let is_last = index + 1 >= self.len();
+        if is_last {
             frame.render_widget(
                 Paragraph::new(TAGLINE)
                     .style(Style::new().fg(DIM))
@@ -110,40 +111,61 @@ impl Splash {
 // around while it plays.
 /// Every frame split into rows, all the same height, cut to the rows and columns any frame uses.
 pub fn trim(frames: &[&str]) -> Vec<Vec<String>> {
-    let grid: Vec<Vec<Vec<char>>> = frames
-        .iter()
-        .map(|frame| frame.lines().map(|row| row.chars().collect()).collect())
-        .collect();
-    let height = grid.iter().map(Vec::len).max().unwrap_or(0);
-    let used = |c: &char| *c != ' ';
-    let row_used = |i: usize| {
-        grid.iter()
-            .any(|f| f.get(i).is_some_and(|r| r.iter().any(used)))
-    };
-    let col_used = |j: usize| {
-        grid.iter()
-            .any(|f| f.iter().any(|r| r.get(j).is_some_and(used)))
-    };
-    let width = grid.iter().flatten().map(Vec::len).max().unwrap_or(0);
-    let (Some(top), Some(bottom)) = (
-        (0..height).find(|&i| row_used(i)),
-        (0..height).rfind(|&i| row_used(i)),
-    ) else {
+    let Some(bounds) = Bounds::around(frames) else {
         return frames.iter().map(|_| Vec::new()).collect();
     };
-    let left = (0..width).find(|&j| col_used(j)).unwrap_or(0);
-    let right = (0..width).rfind(|&j| col_used(j)).unwrap_or(0);
-    grid.iter()
-        .map(|f| {
-            (top..=bottom)
-                .map(|i| {
-                    let row = f.get(i).map(Vec::as_slice).unwrap_or_default();
-                    let cut: String = (left..=right)
-                        .map(|j| row.get(j).copied().unwrap_or(' '))
-                        .collect();
-                    cut.trim_end().to_owned()
-                })
-                .collect()
-        })
-        .collect()
+    frames.iter().map(|frame| bounds.cut(frame)).collect()
+}
+
+/// The rows and columns that hold the logo, first and last included.
+struct Bounds {
+    top: usize,
+    bottom: usize,
+    left: usize,
+    right: usize,
+}
+
+impl Bounds {
+    /// The smallest bounds around everything drawn in any frame. None when all of them are blank.
+    fn around(frames: &[&str]) -> Option<Self> {
+        let mut bounds: Option<Self> = None;
+        for frame in frames {
+            for (row, line) in frame.lines().enumerate() {
+                for (column, _) in line.chars().enumerate().filter(|(_, cell)| *cell != ' ') {
+                    bounds = Some(match bounds {
+                        Some(bounds) => bounds.including(row, column),
+                        None => Self {
+                            top: row,
+                            bottom: row,
+                            left: column,
+                            right: column,
+                        },
+                    });
+                }
+            }
+        }
+        bounds
+    }
+
+    fn including(self, row: usize, column: usize) -> Self {
+        Self {
+            top: self.top.min(row),
+            bottom: self.bottom.max(row),
+            left: self.left.min(column),
+            right: self.right.max(column),
+        }
+    }
+
+    /// The rows of one frame inside the bounds, blank where the frame has none.
+    fn cut(&self, frame: &str) -> Vec<String> {
+        let lines: Vec<&str> = frame.lines().collect();
+        let width = self.right - self.left + 1;
+        (self.top..=self.bottom)
+            .map(|row| {
+                let line = lines.get(row).copied().unwrap_or_default();
+                let cells: String = line.chars().skip(self.left).take(width).collect();
+                cells.trim_end().to_owned()
+            })
+            .collect()
+    }
 }

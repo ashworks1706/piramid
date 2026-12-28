@@ -1,6 +1,9 @@
 //! What the console passes between its modules: units, statuses, log lines, modes, events.
 
 use chrono::{DateTime, Local};
+use crossterm::event::KeyEvent;
+
+use super::client::{ClientError, Snapshot};
 
 /// Sidebar section a unit belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -12,6 +15,9 @@ pub enum Group {
 }
 
 impl Group {
+    /// Display order.
+    pub const ALL: [Self; 2] = [Self::Apps, Self::Tasks];
+
     /// Sidebar heading.
     pub fn title(self) -> &'static str {
         match self {
@@ -19,9 +25,6 @@ impl Group {
             Self::Tasks => "tasks",
         }
     }
-
-    /// Display order.
-    pub const ALL: [Self; 2] = [Self::Apps, Self::Tasks];
 }
 
 /// Something the console can start, stop and watch.
@@ -79,7 +82,7 @@ impl Status {
             Self::Starting => "starting".into(),
             Self::Running => "running".into(),
             Self::Exited(code) => format!("exit {code}"),
-            Self::Failed(why) => format!("failed: {why}"),
+            Self::Failed(reason) => format!("failed: {reason}"),
         }
     }
 }
@@ -232,7 +235,7 @@ impl Default for Health {
 #[derive(Debug)]
 pub enum Event {
     /// A key press.
-    Key(crossterm::event::KeyEvent),
+    Key(KeyEvent),
     /// Redraw timer.
     Tick,
     /// Terminal resized.
@@ -256,7 +259,7 @@ pub enum Event {
     /// The probes cannot run, with the reason.
     ProbesStopped(String),
     /// A collections refresh finished.
-    Snapshot(Box<Result<super::client::Snapshot, super::client::ClientError>>),
+    Snapshot(Box<Result<Snapshot, ClientError>>),
     /// A compaction finished, with the line to show for it.
     Acted(Result<String, String>),
     /// The configuration as the server resolved it, or why it could not be read.
@@ -269,10 +272,10 @@ pub enum Event {
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
     /// The child could not be spawned.
-    #[error("spawn `{cmd}`: {source}")]
+    #[error("spawn `{command}`: {source}")]
     Spawn {
         /// Command line attempted.
-        cmd: String,
+        command: String,
         /// OS error.
         source: std::io::Error,
     },
